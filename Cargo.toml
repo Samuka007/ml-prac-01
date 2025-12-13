@@ -4,5 +4,5 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-burn = { version = "0.19.1", features = ["wgpu"] }
+burn = { version = "0.19.1", features = ["std", "fusion", "tui", "wgpu", "dataset", "train", "cuda"], default-features = false}
 rand = "0.9.2"
