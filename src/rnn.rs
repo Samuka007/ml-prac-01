@@ -80,7 +80,7 @@ impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
     fn step(&self, batch: TrigBatch<B>) -> RegressionOutput<B> {
         let (output, _state) = self.forward(batch.seq, None);
         let loss = MseLoss::new().forward(output.clone(), batch.target.clone(), Reduction::Mean);
-        
+
         RegressionOutput::new(loss, output, batch.target)
     }
 }
