@@ -35,7 +35,7 @@ impl Iterator for TrigDataGenerator {
     fn next(&mut self) -> Option<Self::Item> {
         let sin_x = self.x.sin();
 
-        let noise = self.rng.random_range(-0.1..0.1);
+        let noise = self.rng.random_range(-0.01..0.01);
 
         self.x += self.step;
 
@@ -59,7 +59,8 @@ impl TrigDataset {
         for _ in 0..num_sequences {
             let generator = TrigDataGenerator::new(step_per_period, start_pos);
             // Generate seq_len + k_steps values, last k_steps become targets
-            let full_sequence: Vec<f32> = generator.take(period * step_per_period + k_steps).collect();
+            let full_sequence: Vec<f32> =
+                generator.take(period * step_per_period + k_steps).collect();
             let seq_len = full_sequence.len() - k_steps;
             let sequence = full_sequence[..seq_len].to_vec();
             let targets = full_sequence[seq_len..].to_vec();
@@ -83,7 +84,7 @@ impl Dataset<TrigItem> for TrigDataset {
 #[derive(Clone, Debug)]
 pub struct TrigItem {
     pub sequence: Vec<f32>,
-    pub targets: Vec<f32>,  // K targets for K-step loss
+    pub targets: Vec<f32>, // K targets for K-step loss
 }
 
 #[derive(Clone, Default)]
@@ -110,8 +111,14 @@ impl<B: Backend> Batcher<B, TrigItem, TrigBatch<B>> for TrigBatcher {
                     seq_len = Some(seq.len());
                     k_steps = Some(tars.len());
                 }
-                assert!(seq.len() == seq_len.unwrap(), "Invalid Dataset: sequence length mismatch");
-                assert!(tars.len() == k_steps.unwrap(), "Invalid Dataset: targets length mismatch");
+                assert!(
+                    seq.len() == seq_len.unwrap(),
+                    "Invalid Dataset: sequence length mismatch"
+                );
+                assert!(
+                    tars.len() == k_steps.unwrap(),
+                    "Invalid Dataset: targets length mismatch"
+                );
                 (
                     Tensor::<B, 1, Float>::from_data(
                         TensorData::new(seq, Shape::new([seq_len.unwrap()])),
