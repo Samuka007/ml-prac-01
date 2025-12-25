@@ -10,7 +10,7 @@ use burn::{
 
 use crate::{
     data::{TrigBatcher, TrigDataset},
-    rnn::RnnConfig,
+    rnn::{RnnConfig, TrainingMode, TrainingParams},
 };
 
 #[derive(Config, Debug)]
@@ -31,6 +31,10 @@ pub struct TrainingConfig {
     pub grad_clip_norm: f64,
     #[config(default = 10)]
     pub k_steps: usize,
+    #[config(default = false)]
+    pub use_autoregressive: bool,
+    #[config(default = 0.9)]
+    pub loss_decay_gamma: f32,
 }
 
 fn create_artifact_dir(artifact_dir: &str) {
@@ -47,7 +51,18 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, dev
 
     B::seed(&device, config.seed);
 
-    let batcher = TrigBatcher::default();
+    let training_mode = if config.use_autoregressive {
+        TrainingMode::Autoregressive
+    } else {
+        TrainingMode::TeacherForcing
+    };
+
+    let batcher = TrigBatcher {
+        training_params: TrainingParams {
+            mode: training_mode,
+            loss_decay_gamma: config.loss_decay_gamma,
+        },
+    };
     let k_steps = config.k_steps;
 
     let dataloader_train = DataLoaderBuilder::new(batcher.clone())
@@ -72,6 +87,9 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, dev
         .summary()
         .build(
             config.model.init::<B>(&device),
+            // TODO: grad_clip_norm is defined in config but not used
+            // Burn's SgdConfig doesn't support gradient clipping directly
+            // Consider using AdamConfig or implementing custom gradient clipping
             config.optimizer.init(),
             config.learning_rate,
         );

@@ -3055,6 +3055,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ml-prac-01"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "clap",
+ "crossterm",
+ "env_logger",
+ "log",
+ "plotters",
+ "rand",
+ "ratatui",
+]
+
+[[package]]
 name = "moddef"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4869,20 +4883,6 @@ dependencies = [
  "thread_local",
  "tracing-core",
  "tracing-log",
-]
-
-[[package]]
-name = "try-attn"
-version = "0.1.0"
-dependencies = [
- "burn",
- "clap",
- "crossterm",
- "env_logger",
- "log",
- "plotters",
- "rand",
- "ratatui",
 ]
 
 [[package]]

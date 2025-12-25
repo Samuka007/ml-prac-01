@@ -3,16 +3,16 @@ use burn::{
     optim::SgdConfig,
 };
 use clap::{Parser, Subcommand};
-use env_logger::Env;
+// use env_logger::Env;
 
 use crate::{rnn::RnnConfig, train::TrainingConfig};
 
+mod cli_viz;
 mod data;
 mod infer;
 mod rnn;
 mod train;
 mod viz;
-mod cli_viz;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -28,7 +28,14 @@ struct Args {
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Train the model
-    Train,
+    Train {
+        /// Use autoregressive mode instead of teacher forcing
+        #[arg(long)]
+        autoregressive: bool,
+        /// Loss decay gamma for K-step loss weighting
+        #[arg(long, default_value_t = 0.9)]
+        gamma: f32,
+    },
     /// Run inference
     Infer {
         /// Number of steps to generate
@@ -41,31 +48,40 @@ enum Commands {
 }
 
 fn main() {
-    env_logger::Builder::from_env(Env::default().default_filter_or("debug")).init();
+    env_logger::init();
     type MyBackend = Cuda<f32, i32>;
 
     let args = Args::parse();
     let device = CudaDevice::default();
-    log::debug!("args: {:?}", args);
 
     match args.command {
-        Commands::Train => {
+        Commands::Train {
+            autoregressive,
+            gamma,
+        } => {
             type MyAutodiffBackend = Autodiff<MyBackend>;
-            log::debug!("Training");
-            crate::train::train::<MyAutodiffBackend>(
-                &args.artifact_dir,
-                TrainingConfig::new(RnnConfig::new(1024), SgdConfig::new()),
-                device.clone(),
-            );
+            let mode_str = if autoregressive {
+                "Autoregressive"
+            } else {
+                "Teacher Forcing"
+            };
+            log::info!("Training with mode: {}, gamma: {}", mode_str, gamma);
+
+            let mut config = TrainingConfig::new(RnnConfig::new(1024), SgdConfig::new());
+            config.use_autoregressive = autoregressive;
+            config.loss_decay_gamma = gamma;
+
+            crate::train::train::<MyAutodiffBackend>(&args.artifact_dir, config, device.clone());
         }
         Commands::Infer { steps, png } => {
             log::debug!("Inference");
-            let (pred, actual) = crate::infer::infer::<MyBackend>(&args.artifact_dir, device.clone(), steps);
-            
+            let (pred, actual) =
+                crate::infer::infer::<MyBackend>(&args.artifact_dir, device.clone(), steps);
+
             if let Some(filename) = png {
-                 if let Err(e) = crate::viz::plot_trig_data(&pred, &actual, &filename) {
-                     log::error!("Error saving plot: {}", e);
-                 }
+                if let Err(e) = crate::viz::plot_trig_data(&pred, &actual, &filename) {
+                    log::error!("Error saving plot: {}", e);
+                }
             } else {
                 if let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
                     log::error!("Error showing chart: {}", e);
