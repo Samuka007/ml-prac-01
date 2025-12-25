@@ -1,0 +1,77 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "TrainingConfig",
+  "type": "object",
+  "required": [
+    "batch_size",
+    "epochs",
+    "grad_clip_norm",
+    "k_steps",
+    "learning_rate",
+    "loss_decay_gamma",
+    "model",
+    "num_workers",
+    "seed",
+    "use_autoregressive"
+  ],
+  "properties": {
+    "batch_size": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0.0
+    },
+    "epochs": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0.0
+    },
+    "grad_clip_norm": {
+      "type": "number",
+      "format": "double"
+    },
+    "k_steps": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0.0
+    },
+    "learning_rate": {
+      "type": "number",
+      "format": "double"
+    },
+    "loss_decay_gamma": {
+      "type": "number",
+      "format": "float"
+    },
+    "model": {
+      "$ref": "#/definitions/RnnConfig"
+    },
+    "num_workers": {
+      "type": "integer",
+      "format": "uint",
+      "minimum": 0.0
+    },
+    "seed": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0.0
+    },
+    "use_autoregressive": {
+      "type": "boolean"
+    }
+  },
+  "definitions": {
+    "RnnConfig": {
+      "type": "object",
+      "required": [
+        "hidden_size"
+      ],
+      "properties": {
+        "hidden_size": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    }
+  }
+}

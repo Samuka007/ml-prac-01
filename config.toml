@@ -1,0 +1,14 @@
+#:schema config.schema.json
+
+epochs = 20
+batch_size = 64
+num_workers = 4
+seed = 42
+learning_rate = 0.001
+grad_clip_norm = 1.0
+k_steps = 100
+use_autoregressive = true
+loss_decay_gamma = 0.9
+
+[model]
+hidden_size = 1024

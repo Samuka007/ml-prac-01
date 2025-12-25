@@ -41,7 +41,7 @@
           rustc = toolchain;
         };
       in
-      rec {
+      {
         packages.default = naersk-build.buildPackage {
           src = ./.;
         };

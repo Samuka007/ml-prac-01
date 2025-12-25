@@ -6,6 +6,7 @@ use burn::{
     tensor::backend::AutodiffBackend,
     train::{RegressionOutput, TrainOutput, TrainStep, ValidStep},
 };
+use schemars::JsonSchema;
 
 use crate::data::TrigBatch;
 
@@ -157,8 +158,7 @@ impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B>
         let mode = batch.training_params.mode;
         let gamma = batch.training_params.loss_decay_gamma;
 
-        let (outputs, _) =
-            self.forward_k_steps(batch.seq.clone(), k_steps, mode, None);
+        let (outputs, _) = self.forward_k_steps(batch.seq.clone(), k_steps, mode, None);
 
         // Exponential decay weights: [γ^0, γ^1, γ^2, ..., γ^(K-1)]
         let weights: Vec<f32> = (0..k_steps).map(|t| gamma.powi(t as i32)).collect();
@@ -187,8 +187,7 @@ impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
         let mode = batch.training_params.mode;
         let gamma = batch.training_params.loss_decay_gamma;
 
-        let (outputs, _) =
-            self.forward_k_steps(batch.seq.clone(), k_steps, mode, None);
+        let (outputs, _) = self.forward_k_steps(batch.seq.clone(), k_steps, mode, None);
 
         // Exponential decay weights for validation too
         let weights: Vec<f32> = (0..k_steps).map(|t| gamma.powi(t as i32)).collect();
@@ -205,8 +204,29 @@ impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
     }
 }
 
-#[derive(Config, Debug)]
+/// RNN model architecture configuration.
+///
+/// This struct defines the architecture of the vanilla RNN model used for time series prediction.
+///
+/// # Model Structure
+///
+/// The RNN consists of three weight matrices:
+/// - `w_xh`: Input to hidden (input_size × hidden_size)
+/// - `w_hh`: Hidden to hidden (hidden_size × hidden_size)
+/// - `w_hy`: Hidden to output (hidden_size × output_size)
+///
+/// The forward pass computes: h_t = tanh(w_xh * x_t + w_hh * h_{t-1})
+///
+/// # Hidden Size Selection
+///
+/// - 1024: Default, good for complex patterns
+/// - 512: Faster training, sufficient for simple sine waves
+/// - 256: Very fast, may underfit on complex tasks
+///
+/// Larger hidden sizes increase model capacity but also training time and memory usage.
+#[derive(Config, Debug, JsonSchema)]
 pub struct RnnConfig {
+    /// Dimension of the RNN hidden state (default: determined by caller, typically 1024)
     hidden_size: usize,
 }
 

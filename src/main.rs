@@ -1,25 +1,24 @@
 use burn::{
     backend::{Autodiff, Cuda, cuda::CudaDevice},
-    optim::SgdConfig,
+    config::Config,
 };
 use clap::{Parser, Subcommand};
-// use env_logger::Env;
+use std::fs;
 
 use crate::{rnn::RnnConfig, train::TrainingConfig};
 
 mod cli_viz;
 mod data;
 mod infer;
-mod rnn;
-mod train;
-mod viz;
+pub mod rnn;
+pub mod train;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
-    /// Directory for artifacts
-    #[arg(short, long, default_value = "./bin")]
-    artifact_dir: String,
+    /// Path to configuration file (TOML format)
+    #[arg(short, long, default_value = "config.toml")]
+    config: String,
 
     #[command(subcommand)]
     command: Commands,
@@ -28,23 +27,9 @@ struct Args {
 #[derive(Subcommand, Debug)]
 enum Commands {
     /// Train the model
-    Train {
-        /// Use autoregressive mode instead of teacher forcing
-        #[arg(long)]
-        autoregressive: bool,
-        /// Loss decay gamma for K-step loss weighting
-        #[arg(long, default_value_t = 0.9)]
-        gamma: f32,
-    },
+    Train,
     /// Run inference
-    Infer {
-        /// Number of steps to generate
-        #[arg(short, long, default_value_t = 100)]
-        steps: usize,
-        /// Generate PNG image instead of CLI chart
-        #[arg(long)]
-        png: Option<String>,
-    },
+    Infer,
 }
 
 fn main() {
@@ -55,37 +40,60 @@ fn main() {
     let device = CudaDevice::default();
 
     match args.command {
-        Commands::Train {
-            autoregressive,
-            gamma,
-        } => {
+        Commands::Train => {
             type MyAutodiffBackend = Autodiff<MyBackend>;
-            let mode_str = if autoregressive {
+
+            // Load TOML config file
+            let config = if args.config.ends_with(".toml") {
+                match fs::read_to_string(&args.config) {
+                    Ok(toml_str) => match toml::from_str::<TrainingConfig>(&toml_str) {
+                        Ok(cfg) => cfg,
+                        Err(e) => {
+                            log::warn!("Failed to parse TOML config '{}': {}", args.config, e);
+                            log::warn!("Using default configuration");
+                            TrainingConfig::new(RnnConfig::new(1024))
+                        }
+                    },
+                    Err(e) => {
+                        log::warn!("Failed to read config file '{}': {}", args.config, e);
+                        log::warn!("Using default configuration");
+                        TrainingConfig::new(RnnConfig::new(1024))
+                    }
+                }
+            } else {
+                // Fall back to JSON for non-.toml files
+                TrainingConfig::load(&args.config).unwrap_or_else(|e| {
+                    log::warn!("Failed to load config from '{}': {}", args.config, e);
+                    log::warn!("Using default configuration");
+                    TrainingConfig::new(RnnConfig::new(1024))
+                })
+            };
+
+            let mode_str = if config.use_autoregressive {
                 "Autoregressive"
             } else {
                 "Teacher Forcing"
             };
-            log::info!("Training with mode: {}, gamma: {}", mode_str, gamma);
+            log::info!(
+                "Training with mode: {}, gamma: {}",
+                mode_str,
+                config.loss_decay_gamma
+            );
+            log::info!(
+                "Epochs: {}, Batch: {}, LR: {}",
+                config.epochs,
+                config.batch_size,
+                config.learning_rate
+            );
 
-            let mut config = TrainingConfig::new(RnnConfig::new(1024), SgdConfig::new());
-            config.use_autoregressive = autoregressive;
-            config.loss_decay_gamma = gamma;
-
-            crate::train::train::<MyAutodiffBackend>(&args.artifact_dir, config, device.clone());
+            crate::train::train::<MyAutodiffBackend>("./bin", config, device.clone());
         }
-        Commands::Infer { steps, png } => {
-            log::debug!("Inference");
-            let (pred, actual) =
-                crate::infer::infer::<MyBackend>(&args.artifact_dir, device.clone(), steps);
+        Commands::Infer => {
+            log::info!("Running inference");
+            let (pred, actual) = crate::infer::infer::<MyBackend>("./bin", device.clone(), 100);
 
-            if let Some(filename) = png {
-                if let Err(e) = crate::viz::plot_trig_data(&pred, &actual, &filename) {
-                    log::error!("Error saving plot: {}", e);
-                }
-            } else {
-                if let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
-                    log::error!("Error showing chart: {}", e);
-                }
+            if let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
+                log::error!("Error showing chart: {}", e);
             }
         }
     }
