@@ -3,7 +3,7 @@ use burn::{
     record::{CompactRecorder, Recorder as _},
 };
 
-use crate::{data::TrigDataGenerator, train::TrainingConfig};
+use crate::{data::TrigDataGenerator, rnn::TrainingMode, train::TrainingConfig};
 
 #[derive(Debug)]
 pub struct InferenceLoss {
@@ -128,35 +128,44 @@ pub fn infer<B: Backend>(
     let model = config.model.init::<B>(&device).load_record(record);
 
     let steps_per_period = 100;
-    let generator = TrigDataGenerator::new(steps_per_period, None);
-    let mut sequence: Vec<f32> = generator.take(4 * steps_per_period).collect();
-    let mut labels: Vec<f32> = vec![];
+    let generator = TrigDataGenerator::new(steps_per_period, Some(0.0));
+    // Generate 4 periods for warmup + 1 period for prediction targets (same as training)
+    let full_sequence: Vec<f32> = generator.take(4 * steps_per_period + steps).collect();
+    let seq_len = full_sequence.len() - steps;
+    let sequence = full_sequence[..seq_len].to_vec();
+    let labels = full_sequence[seq_len..].to_vec();
 
-    for _ in 0..steps {
-        labels.push(sequence.pop().unwrap());
-    }
-    let len = sequence.len();
+    let last_input = sequence[seq_len - 1];
+    log::info!("=== Inference Debug ===");
+    log::info!("seq_len: {}", seq_len);
+    log::info!("labels len: {}", labels.len());
+    log::info!("last_input (seq[-1]): {}", last_input);
+    log::info!("labels[0..5]: {:?}", &labels[..5]);
+
     let seq =
-        Tensor::<B, 1, Float>::from_data(TensorData::new(sequence, Shape::new([len])), &device);
+        Tensor::<B, 1, Float>::from_data(TensorData::new(sequence, Shape::new([seq_len])), &device);
     let seq = Tensor::stack(vec![seq], 0);
 
-    let mut pred_y: Vec<_> = vec![];
-    let (mut t_label, mut hidden) = model.forward(seq, None);
-    pred_y.push(t_label.clone());
-    for _i in 1..steps {
-        (t_label, hidden) = model.forward(t_label, Some(hidden));
-        pred_y.push(t_label.clone());
-    }
+    // Create dummy targets tensor for forward_k_steps (not used in autoregressive mode)
+    let dummy_targets = Tensor::<B, 2, Float>::zeros([1, steps], &device);
 
-    // Extract float values from tensors
-    let pred_floats: Vec<f32> = pred_y
-        .into_iter()
-        .map(|t| t.into_data().iter::<f32>().next().unwrap())
-        .collect();
+    // Use forward_k_steps directly (same as training)
+    let (outputs, _) = model.forward_k_steps(
+        seq,
+        dummy_targets,
+        steps,
+        TrainingMode::Autoregressive,
+        None,
+    );
 
-    // The labels were popped from the end, so they are in reverse chronological order.
-    // Reverse them to match the predictions.
-    labels.reverse();
+    log::info!("outputs shape: {:?}", outputs.dims());
+    log::info!(
+        "outputs[0, 0..5]: {:?}",
+        outputs.clone().narrow(1, 0, 5).into_data().to_vec::<f32>()
+    );
+
+    // Extract float values from tensor
+    let pred_floats: Vec<f32> = outputs.into_data().to_vec::<f32>().unwrap();
 
     let loss = InferenceLoss::compute(&pred_floats, &labels, config.loss_decay_gamma);
     loss.print_analysis(config.loss_decay_gamma, &pred_floats, &labels);

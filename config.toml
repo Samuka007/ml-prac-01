@@ -1,13 +1,14 @@
 #:schema config.schema.json
 
-epochs = 20
+epochs = 5
 batch_size = 64
 num_workers = 4
 seed = 42
 learning_rate = 0.001
 grad_clip_norm = 1.0
-k_steps = 100
+k_steps = 200
 use_autoregressive = true
+use_scheduled = false
 loss_decay_gamma = 1.0
 
 [model]

@@ -2,7 +2,7 @@ use burn::{
     config::Config,
     data::dataloader::DataLoaderBuilder,
     module::Module,
-    optim::SgdConfig,
+    optim::AdamConfig,
     record::CompactRecorder,
     tensor::backend::AutodiffBackend,
     train::{LearnerBuilder, LearningStrategy, metric::LossMetric},
@@ -72,6 +72,10 @@ pub struct TrainingConfig {
     #[config(default = false)]
     pub use_autoregressive: bool,
 
+    /// Use scheduled sampling (overrides use_autoregressive)
+    #[config(default = false)]
+    pub use_scheduled: bool,
+
     /// K-step loss decay factor: γ^t for step t (1.0=uniform, 0.9=decay, 0.0=last only)
     #[config(default = 0.9)]
     pub loss_decay_gamma: f32,
@@ -91,7 +95,9 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, dev
 
     B::seed(&device, config.seed);
 
-    let training_mode = if config.use_autoregressive {
+    let training_mode = if config.use_scheduled {
+        TrainingMode::ScheduledSampling
+    } else if config.use_autoregressive {
         TrainingMode::Autoregressive
     } else {
         TrainingMode::TeacherForcing
@@ -101,6 +107,7 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, dev
         training_params: TrainingParams {
             mode: training_mode,
             loss_decay_gamma: config.loss_decay_gamma,
+            teacher_forcing_ratio: 0.5,
         },
     };
     let k_steps = config.k_steps;
@@ -109,13 +116,13 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, dev
         .batch_size(config.batch_size)
         // .shuffle(config.seed)
         .num_workers(config.num_workers)
-        .build(TrigDataset::new(2000, 100, None, 4, k_steps));
+        .build(TrigDataset::new(2000, 100, Some(0.0), 4, k_steps));
 
     let dataloader_test = DataLoaderBuilder::new(batcher.clone())
         .batch_size(config.batch_size)
         // .shuffle(config.seed)
         .num_workers(config.num_workers)
-        .build(TrigDataset::new(100, 100, None, 4, k_steps));
+        .build(TrigDataset::new(100, 100, Some(0.0), 4, k_steps));
 
     let learner = LearnerBuilder::new(artifact_dir)
         .metric_train_numeric(LossMetric::new())
@@ -127,7 +134,7 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, dev
         .summary()
         .build(
             config.model.init::<B>(&device),
-            SgdConfig::new().init(),
+            AdamConfig::new().init(),
             config.learning_rate,
         );
 

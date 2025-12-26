@@ -29,7 +29,11 @@ enum Commands {
     /// Train the model
     Train,
     /// Run inference
-    Infer,
+    Infer {
+        /// Show visualization chart
+        #[arg(long, default_value = "false")]
+        viz: bool,
+    },
 }
 
 fn main() {
@@ -88,12 +92,14 @@ fn main() {
 
             crate::train::train::<MyAutodiffBackend>("./bin", config, device.clone());
         }
-        Commands::Infer => {
+        Commands::Infer { viz } => {
             log::info!("Running inference");
             let (pred, actual) = crate::infer::infer::<MyBackend>("./bin", device.clone(), 100);
 
-            if let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
-                log::error!("Error showing chart: {}", e);
+            if viz {
+                if let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
+                    log::error!("Error showing chart: {}", e);
+                }
             }
         }
     }

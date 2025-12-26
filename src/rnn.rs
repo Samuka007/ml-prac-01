@@ -18,6 +18,9 @@ pub enum TrainingMode {
     TeacherForcing,
     /// Use model's own predictions as input (better multi-step accuracy)
     Autoregressive,
+    /// Scheduled sampling: mix of teacher forcing and autoregressive
+    /// The ratio determines probability of using ground truth (1.0 = all teacher forcing, 0.0 = all autoregressive)
+    ScheduledSampling,
 }
 
 /// Training parameters passed alongside the model
@@ -25,6 +28,8 @@ pub enum TrainingMode {
 pub struct TrainingParams {
     pub mode: TrainingMode,
     pub loss_decay_gamma: f32,
+    /// For scheduled sampling: probability of using ground truth (0.0 to 1.0)
+    pub teacher_forcing_ratio: f32,
 }
 
 impl Default for TrainingParams {
@@ -32,6 +37,7 @@ impl Default for TrainingParams {
         Self {
             mode: TrainingMode::default(),
             loss_decay_gamma: 0.9,
+            teacher_forcing_ratio: 0.5,
         }
     }
 }
@@ -46,102 +52,120 @@ pub struct Rnn<B: Backend> {
 }
 
 impl<B: Backend> Rnn<B> {
+    /// Warmup: process a sequence to build hidden state (no output)
     /// # Shapes
     ///   - Input [batch_size, sequence_length]
-    ///   - Output [batch_size]
-    pub fn forward(
-        &self,
-        x: Tensor<B, 2>,
-        hidden: Option<Tensor<B, 2>>,
-    ) -> (Tensor<B, 2>, Tensor<B, 2>) {
+    ///   - Output: hidden state [batch_size, hidden_size]
+    pub fn warmup(&self, x: Tensor<B, 2>, hidden: Option<Tensor<B, 2>>) -> Tensor<B, 2> {
         let [batch_size, seq_length] = x.dims();
         let device = x.device();
 
-        self.forward_iter(
-            x.iter_dim(1).zip(0..seq_length),
-            hidden,
-            batch_size,
-            seq_length,
-            &device,
-        )
-    }
-
-    pub fn forward_iter<I: Iterator<Item = (Tensor<B, 2>, usize)>>(
-        &self,
-        input_timestep_iter: I,
-        state: Option<Tensor<B, 2>>,
-        batch_size: usize,
-        _seq_length: usize,
-        device: &B::Device,
-    ) -> (Tensor<B, 2>, Tensor<B, 2>) {
         let mut hidden =
-            state.unwrap_or_else(|| Tensor::zeros([batch_size, self.d_hidden], device));
+            hidden.unwrap_or_else(|| Tensor::zeros([batch_size, self.d_hidden], &device));
 
-        for (input, _timestep) in input_timestep_iter {
+        // Process seq[0..N-1], leaving seq[-1] for the first prediction step
+        for t in 0..(seq_length - 1) {
+            let input = x.clone().narrow(1, t, 1);
             hidden = self
                 .tanh
                 .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
         }
 
-        let output = self.tanh.forward(self.w_hy.forward(hidden.clone()));
-        // let output = output.flatten(0, 1);
+        hidden
+    }
 
+    /// Single step prediction: given input, update hidden and predict next value
+    /// # Shapes
+    ///   - input: [batch_size, 1]
+    ///   - hidden: [batch_size, hidden_size]
+    ///   - returns: (output [batch_size, 1], new_hidden [batch_size, hidden_size])
+    pub fn forward_step(
+        &self,
+        input: Tensor<B, 2>,
+        hidden: Tensor<B, 2>,
+    ) -> (Tensor<B, 2>, Tensor<B, 2>) {
+        let hidden = self
+            .tanh
+            .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
+        // Remove tanh on output to allow unbounded predictions
+        let output = self.w_hy.forward(hidden.clone());
         (output, hidden)
     }
 
     /// K-step forward pass for training with multi-step loss
     ///
     /// # Shapes
-    ///   - x: [batch, seq_len] - full input sequence
+    ///   - x: [batch, seq_len] - input sequence (used for warmup and teacher forcing)
+    ///   - targets: [batch, K] - target values for K-step prediction
     ///   - returns: ([batch, K], [batch, hidden_size]) - K outputs and final hidden state
     ///
     /// # Phases
-    ///   1. Warmup: Process first (seq_len - K) steps, only update hidden state
-    ///   2. K-step: Collect outputs for last K steps, using teacher forcing or autoregressive
+    ///   1. Warmup: Process all seq_len steps, only update hidden state
+    ///   2. K-step: Predict K future steps, each output predicts next value
+    ///
+    /// # Key insight
+    ///   - After processing seq[0..N], output should predict seq[N] (the next value)
+    ///   - In autoregressive mode, we use our own predictions as input for subsequent steps
+    ///   - In teacher forcing mode, we use targets as input for subsequent steps
     pub fn forward_k_steps(
         &self,
         x: Tensor<B, 2>,
+        targets: Tensor<B, 2>,
         k_steps: usize,
         mode: TrainingMode,
         hidden: Option<Tensor<B, 2>>,
     ) -> (Tensor<B, 2>, Tensor<B, 2>) {
         let [batch_size, seq_length] = x.dims();
         let device = x.device();
-        let warmup_steps = seq_length.saturating_sub(k_steps);
 
         let mut hidden =
             hidden.unwrap_or_else(|| Tensor::zeros([batch_size, self.d_hidden], &device));
 
-        // Phase 1: Warmup - process first (seq_len - K) steps, no output collection
-        for t in 0..warmup_steps {
+        // Phase 1: Warmup - process seq[0..N-1], leaving seq[-1] for K-step phase
+        for t in 0..(seq_length - 1) {
             let input = x.clone().narrow(1, t, 1); // [batch, 1]
             hidden = self
                 .tanh
                 .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
         }
 
-        // Phase 2: K-step prediction - collect outputs
+        // Phase 2: K-step prediction
+        // After warmup, hidden state has seen seq[0..N-1]
+        // Now predict targets[0], targets[1], ..., targets[K-1]
         let mut outputs: Vec<Tensor<B, 2>> = Vec::with_capacity(k_steps);
-        let mut last_output: Option<Tensor<B, 2>> = None;
+        let mut last_input = x.clone().narrow(1, seq_length - 1, 1);
 
-        for t in warmup_steps..seq_length {
-            let input_from_seq = x.clone().narrow(1, t, 1); // [batch, 1]
-            let input = match mode {
-                TrainingMode::TeacherForcing => input_from_seq,
+        // Scheduled sampling: first half uses teacher forcing, second half uses autoregressive
+        let switch_point = k_steps / 2;
+
+        for t in 0..k_steps {
+            // Update hidden with current input, then output prediction
+            hidden = self
+                .tanh
+                .forward(self.w_xh.forward(last_input) + self.w_hh.forward(hidden));
+            // Remove tanh on output to allow unbounded predictions
+            let output = self.w_hy.forward(hidden.clone());
+            outputs.push(output.clone());
+
+            // Prepare input for next step
+            last_input = match mode {
+                TrainingMode::TeacherForcing => {
+                    // Use ground truth target as next input
+                    targets.clone().narrow(1, t, 1)
+                }
                 TrainingMode::Autoregressive => {
-                    match &last_output {
-                        None => input_from_seq, // First K-step uses ground truth
-                        Some(prev) => prev.clone(),
+                    // Use our own prediction as next input
+                    output
+                }
+                TrainingMode::ScheduledSampling => {
+                    // First half: teacher forcing, second half: autoregressive
+                    if t < switch_point {
+                        targets.clone().narrow(1, t, 1)
+                    } else {
+                        output
                     }
                 }
             };
-
-            hidden = self
-                .tanh
-                .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
-            let output = self.tanh.forward(self.w_hy.forward(hidden.clone()));
-            last_output = Some(output.clone());
-            outputs.push(output); // [batch, 1]
         }
 
         let stacked = Tensor::cat(outputs, 1); // [batch, K]
@@ -158,7 +182,29 @@ impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B>
         let mode = batch.training_params.mode;
         let gamma = batch.training_params.loss_decay_gamma;
 
-        let (outputs, _) = self.forward_k_steps(batch.seq.clone(), k_steps, mode, None);
+        let (outputs, _) = self.forward_k_steps(
+            batch.seq.clone(),
+            batch.targets.clone(),
+            k_steps,
+            mode,
+            None,
+        );
+
+        // Debug: print outputs every 1000 iterations to track training progress
+        static ITER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let iter = ITER_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if iter % 1000 == 0 {
+            log::info!(
+                "[iter {}] outputs[0, 0..5]: {:?}",
+                iter,
+                outputs
+                    .clone()
+                    .narrow(0, 0, 1)
+                    .narrow(1, 0, 5)
+                    .into_data()
+                    .to_vec::<f32>()
+            );
+        }
 
         // Exponential decay weights: [γ^0, γ^1, γ^2, ..., γ^(K-1)]
         let weights: Vec<f32> = (0..k_steps).map(|t| gamma.powi(t as i32)).collect();
@@ -187,7 +233,13 @@ impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
         let mode = batch.training_params.mode;
         let gamma = batch.training_params.loss_decay_gamma;
 
-        let (outputs, _) = self.forward_k_steps(batch.seq.clone(), k_steps, mode, None);
+        let (outputs, _) = self.forward_k_steps(
+            batch.seq.clone(),
+            batch.targets.clone(),
+            k_steps,
+            mode,
+            None,
+        );
 
         // Exponential decay weights for validation too
         let weights: Vec<f32> = (0..k_steps).map(|t| gamma.powi(t as i32)).collect();
