@@ -10,8 +10,9 @@ use burn::{
 use schemars::JsonSchema;
 
 use crate::{
+    config::ProjectConfig,
     data::{TrigBatcher, TrigDataset},
-    rnn::{RnnConfig, TrainingMode, TrainingParams},
+    rnn::{TrainingMode, TrainingParams},
 };
 
 /// Training configuration for RNN time series prediction.
@@ -37,9 +38,6 @@ use crate::{
 /// - `loss_decay_gamma = 0.0`: Only last step matters
 #[derive(Config, Debug, JsonSchema)]
 pub struct TrainingConfig {
-    /// RNN model architecture configuration (hidden_size)
-    pub model: RnnConfig,
-
     /// Number of training epochs (default: 10, recommended: 50+)
     #[config(default = 10)]
     pub epochs: usize,
@@ -72,10 +70,6 @@ pub struct TrainingConfig {
     #[config(default = false)]
     pub use_autoregressive: bool,
 
-    /// Use scheduled sampling (overrides use_autoregressive)
-    #[config(default = false)]
-    pub use_scheduled: bool,
-
     /// K-step loss decay factor: γ^t for step t (1.0=uniform, 0.9=decay, 0.0=last only)
     #[config(default = 0.9)]
     pub loss_decay_gamma: f32,
@@ -87,17 +81,16 @@ fn create_artifact_dir(artifact_dir: &str) {
     std::fs::create_dir_all(artifact_dir).ok();
 }
 
-pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, device: B::Device) {
-    create_artifact_dir(artifact_dir);
+pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: ProjectConfig, device: B::Device) {
     config
-        .save(format!("{artifact_dir}/config.json"))
+        .save(format!("{artifact_dir}/config.toml"))
         .expect("Config should be saved successfully");
 
-    B::seed(&device, config.seed);
+    let ProjectConfig { model, training } = config;
+    create_artifact_dir(artifact_dir);
+    B::seed(&device, training.seed);
 
-    let training_mode = if config.use_scheduled {
-        TrainingMode::ScheduledSampling
-    } else if config.use_autoregressive {
+    let training_mode = if training.use_autoregressive {
         TrainingMode::Autoregressive
     } else {
         TrainingMode::TeacherForcing
@@ -106,11 +99,11 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, dev
     let batcher = TrigBatcher {
         training_params: TrainingParams {
             mode: training_mode,
-            loss_decay_gamma: config.loss_decay_gamma,
+            loss_decay_gamma: training.loss_decay_gamma,
             teacher_forcing_ratio: 0.5,
         },
     };
-    let k_steps = config.k_steps;
+    let k_steps = training.k_steps;
 
     // Create training dataset and get normalization stats
     let train_dataset = TrigDataset::new(2000, 100, Some(0.0), 4, k_steps);
@@ -130,31 +123,31 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, dev
     log::info!("Saved normalization stats to {}", norm_stats_path);
 
     let dataloader_train = DataLoaderBuilder::new(batcher.clone())
-        .batch_size(config.batch_size)
-        // .shuffle(config.seed)
-        .num_workers(config.num_workers)
+        .batch_size(training.batch_size)
+        // .shuffle(training.seed)
+        .num_workers(training.num_workers)
         .build(train_dataset);
 
     // Use same normalization stats for validation dataset
     let valid_dataset = TrigDataset::new_with_stats(100, 100, Some(0.0), 4, k_steps, norm_stats);
     let dataloader_test = DataLoaderBuilder::new(batcher.clone())
-        .batch_size(config.batch_size)
-        // .shuffle(config.seed)
-        .num_workers(config.num_workers)
+        .batch_size(training.batch_size)
+        // .shuffle(training.seed)
+        .num_workers(training.num_workers)
         .build(valid_dataset);
 
-    let learner = LearnerBuilder::new(artifact_dir)
+    let learner = LearnerBuilder::new(&artifact_dir)
         .metric_train_numeric(LossMetric::new())
         .metric_valid_numeric(LossMetric::new())
         .with_file_checkpointer(CompactRecorder::new())
         .learning_strategy(LearningStrategy::SingleDevice(device.clone()))
         .grads_accumulation(1)
-        .num_epochs(config.epochs)
+        .num_epochs(training.epochs)
         .summary()
         .build(
-            config.model.init::<B>(&device),
+            model.init::<B>(&device),
             AdamConfig::new().init(),
-            config.learning_rate,
+            training.learning_rate,
         );
 
     let result = learner.fit(dataloader_train, dataloader_test);

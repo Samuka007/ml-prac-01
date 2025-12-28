@@ -1,82 +1,17 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "TrainingConfig",
-  "description": "Training configuration for RNN time series prediction.\n\nAll parameters can be set via TOML config files. The JSON schema is auto-generated from this struct using the `schemars` crate via `cargo run --bin gen_schema`.\n\n# Training Modes\n\n- `use_autoregressive = false` (Teacher Forcing): Uses ground truth values at each timestep during training. Faster convergence but may suffer from exposure bias.\n\n- `use_autoregressive = true` (Autoregressive): Uses model's own predictions as input at each timestep. Better matches inference behavior and improves multi-step accuracy.\n\n# K-Step Loss\n\nThe model predicts K future steps and computes a weighted loss with exponential decay: Loss = Σ(γ^t * MSE(pred_t, target_t)) where t ∈ [0, K-1]\n\n- `loss_decay_gamma = 1.0`: All steps weighted equally - `loss_decay_gamma = 0.9`: Exponential decay (default, balanced) - `loss_decay_gamma = 0.0`: Only last step matters",
+  "title": "ProjectConfig",
   "type": "object",
   "required": [
-    "batch_size",
-    "epochs",
-    "grad_clip_norm",
-    "k_steps",
-    "learning_rate",
-    "loss_decay_gamma",
     "model",
-    "num_workers",
-    "seed",
-    "use_autoregressive",
-    "use_scheduled"
+    "training"
   ],
   "properties": {
-    "batch_size": {
-      "description": "Batch size for training (default: 64)",
-      "type": "integer",
-      "format": "uint",
-      "minimum": 0.0
-    },
-    "epochs": {
-      "description": "Number of training epochs (default: 10, recommended: 50+)",
-      "type": "integer",
-      "format": "uint",
-      "minimum": 0.0
-    },
-    "grad_clip_norm": {
-      "description": "Gradient clipping norm (currently unused, reserved for future Adam implementation)",
-      "type": "number",
-      "format": "double"
-    },
-    "k_steps": {
-      "description": "Number of future steps to predict for multi-step loss computation (default: 10)",
-      "type": "integer",
-      "format": "uint",
-      "minimum": 0.0
-    },
-    "learning_rate": {
-      "description": "SGD learning rate (default: 0.0001, recommended: 0.001 for faster convergence)",
-      "type": "number",
-      "format": "double"
-    },
-    "loss_decay_gamma": {
-      "description": "K-step loss decay factor: γ^t for step t (1.0=uniform, 0.9=decay, 0.0=last only)",
-      "type": "number",
-      "format": "float"
-    },
     "model": {
-      "description": "RNN model architecture configuration (hidden_size)",
-      "allOf": [
-        {
-          "$ref": "#/definitions/RnnConfig"
-        }
-      ]
+      "$ref": "#/definitions/RnnConfig"
     },
-    "num_workers": {
-      "description": "Number of worker threads for data loading (default: 4)",
-      "type": "integer",
-      "format": "uint",
-      "minimum": 0.0
-    },
-    "seed": {
-      "description": "Random seed for reproducibility (default: 42)",
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0.0
-    },
-    "use_autoregressive": {
-      "description": "Training mode: false=teacher forcing (fast), true=autoregressive (accurate)",
-      "type": "boolean"
-    },
-    "use_scheduled": {
-      "description": "Use scheduled sampling (overrides use_autoregressive)",
-      "type": "boolean"
+    "training": {
+      "$ref": "#/definitions/TrainingConfig"
     }
   },
   "definitions": {
@@ -92,6 +27,72 @@
           "type": "integer",
           "format": "uint",
           "minimum": 0.0
+        }
+      }
+    },
+    "TrainingConfig": {
+      "description": "Training configuration for RNN time series prediction.\n\nAll parameters can be set via TOML config files. The JSON schema is auto-generated from this struct using the `schemars` crate via `cargo run --bin gen_schema`.\n\n# Training Modes\n\n- `use_autoregressive = false` (Teacher Forcing): Uses ground truth values at each timestep during training. Faster convergence but may suffer from exposure bias.\n\n- `use_autoregressive = true` (Autoregressive): Uses model's own predictions as input at each timestep. Better matches inference behavior and improves multi-step accuracy.\n\n# K-Step Loss\n\nThe model predicts K future steps and computes a weighted loss with exponential decay: Loss = Σ(γ^t * MSE(pred_t, target_t)) where t ∈ [0, K-1]\n\n- `loss_decay_gamma = 1.0`: All steps weighted equally - `loss_decay_gamma = 0.9`: Exponential decay (default, balanced) - `loss_decay_gamma = 0.0`: Only last step matters",
+      "type": "object",
+      "required": [
+        "batch_size",
+        "epochs",
+        "grad_clip_norm",
+        "k_steps",
+        "learning_rate",
+        "loss_decay_gamma",
+        "num_workers",
+        "seed",
+        "use_autoregressive"
+      ],
+      "properties": {
+        "batch_size": {
+          "description": "Batch size for training (default: 64)",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "epochs": {
+          "description": "Number of training epochs (default: 10, recommended: 50+)",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "grad_clip_norm": {
+          "description": "Gradient clipping norm (currently unused, reserved for future Adam implementation)",
+          "type": "number",
+          "format": "double"
+        },
+        "k_steps": {
+          "description": "Number of future steps to predict for multi-step loss computation (default: 10)",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "learning_rate": {
+          "description": "SGD learning rate (default: 0.0001, recommended: 0.001 for faster convergence)",
+          "type": "number",
+          "format": "double"
+        },
+        "loss_decay_gamma": {
+          "description": "K-step loss decay factor: γ^t for step t (1.0=uniform, 0.9=decay, 0.0=last only)",
+          "type": "number",
+          "format": "float"
+        },
+        "num_workers": {
+          "description": "Number of worker threads for data loading (default: 4)",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        },
+        "seed": {
+          "description": "Random seed for reproducibility (default: 42)",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0.0
+        },
+        "use_autoregressive": {
+          "description": "Training mode: false=teacher forcing (fast), true=autoregressive (accurate)",
+          "type": "boolean"
         }
       }
     }

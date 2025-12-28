@@ -18,9 +18,6 @@ pub enum TrainingMode {
     TeacherForcing,
     /// Use model's own predictions as input (better multi-step accuracy)
     Autoregressive,
-    /// Scheduled sampling: mix of teacher forcing and autoregressive
-    /// The ratio determines probability of using ground truth (1.0 = all teacher forcing, 0.0 = all autoregressive)
-    ScheduledSampling,
 }
 
 /// Training parameters passed alongside the model
@@ -135,9 +132,6 @@ impl<B: Backend> Rnn<B> {
         let mut outputs: Vec<Tensor<B, 2>> = Vec::with_capacity(k_steps);
         let mut last_input = x.clone().narrow(1, seq_length - 1, 1);
 
-        // Scheduled sampling: first half uses teacher forcing, second half uses autoregressive
-        let switch_point = k_steps / 2;
-
         for t in 0..k_steps {
             // Update hidden with current input, then output prediction
             hidden = self
@@ -156,14 +150,6 @@ impl<B: Backend> Rnn<B> {
                 TrainingMode::Autoregressive => {
                     // Use our own prediction as next input
                     output
-                }
-                TrainingMode::ScheduledSampling => {
-                    // First half: teacher forcing, second half: autoregressive
-                    if t < switch_point {
-                        targets.clone().narrow(1, t, 1)
-                    } else {
-                        output
-                    }
                 }
             };
         }
@@ -193,7 +179,7 @@ impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B>
         // Debug: print outputs every 1000 iterations to track training progress
         static ITER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let iter = ITER_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if iter % 1000 == 0 {
+        if iter.is_multiple_of(1000) {
             log::info!(
                 "[iter {}] outputs[0, 0..5]: {:?}",
                 iter,
@@ -279,6 +265,7 @@ impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
 #[derive(Config, Debug, JsonSchema)]
 pub struct RnnConfig {
     /// Dimension of the RNN hidden state (default: determined by caller, typically 1024)
+    #[config(default = 1024)]
     hidden_size: usize,
 }
 

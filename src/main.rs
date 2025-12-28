@@ -5,9 +5,10 @@ use burn::{
 use clap::{Parser, Subcommand};
 use std::fs;
 
-use crate::{rnn::RnnConfig, train::TrainingConfig};
+use crate::config::ProjectConfig;
 
 mod cli_viz;
+pub mod config;
 mod data;
 mod infer;
 pub mod rnn;
@@ -19,6 +20,10 @@ struct Args {
     /// Path to configuration file (TOML format)
     #[arg(short, long, default_value = "config.toml")]
     config: String,
+
+    /// Path to output directory
+    #[arg(short, long, default_value = "./bin")]
+    artifact_dir: String,
 
     #[command(subcommand)]
     command: Commands,
@@ -49,57 +54,36 @@ fn main() {
 
             // Load TOML config file
             let config = if args.config.ends_with(".toml") {
-                match fs::read_to_string(&args.config) {
-                    Ok(toml_str) => match toml::from_str::<TrainingConfig>(&toml_str) {
-                        Ok(cfg) => cfg,
-                        Err(e) => {
-                            log::warn!("Failed to parse TOML config '{}': {}", args.config, e);
-                            log::warn!("Using default configuration");
-                            TrainingConfig::new(RnnConfig::new(1024))
-                        }
-                    },
-                    Err(e) => {
+                fs::read_to_string(&args.config)
+                    .map_err(|e| {
                         log::warn!("Failed to read config file '{}': {}", args.config, e);
                         log::warn!("Using default configuration");
-                        TrainingConfig::new(RnnConfig::new(1024))
-                    }
-                }
+                    })
+                    .and_then(|toml_str| {
+                        toml::from_str::<ProjectConfig>(&toml_str).map_err(|e| {
+                            log::warn!("Failed to parse TOML config '{}': {}", args.config, e);
+                            log::warn!("Using default configuration");
+                        })
+                    })
+                    .unwrap_or_else(|_| ProjectConfig::default())
             } else {
                 // Fall back to JSON for non-.toml files
-                TrainingConfig::load(&args.config).unwrap_or_else(|e| {
+                ProjectConfig::load(&args.config).unwrap_or_else(|e| {
                     log::warn!("Failed to load config from '{}': {}", args.config, e);
                     log::warn!("Using default configuration");
-                    TrainingConfig::new(RnnConfig::new(1024))
+                    ProjectConfig::default()
                 })
             };
 
-            let mode_str = if config.use_autoregressive {
-                "Autoregressive"
-            } else {
-                "Teacher Forcing"
-            };
-            log::info!(
-                "Training with mode: {}, gamma: {}",
-                mode_str,
-                config.loss_decay_gamma
-            );
-            log::info!(
-                "Epochs: {}, Batch: {}, LR: {}",
-                config.epochs,
-                config.batch_size,
-                config.learning_rate
-            );
-
-            crate::train::train::<MyAutodiffBackend>("./bin", config, device.clone());
+            crate::train::train::<MyAutodiffBackend>(&args.artifact_dir, config, device.clone());
         }
         Commands::Infer { viz } => {
             log::info!("Running inference");
-            let (pred, actual) = crate::infer::infer::<MyBackend>("./bin", device.clone(), 100);
+            let (pred, actual) =
+                crate::infer::infer::<MyBackend>(&args.artifact_dir, device.clone(), 100);
 
-            if viz {
-                if let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
-                    log::error!("Error showing chart: {}", e);
-                }
+            if viz && let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
+                log::error!("Error showing chart: {}", e);
             }
         }
     }

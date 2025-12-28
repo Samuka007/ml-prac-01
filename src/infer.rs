@@ -4,9 +4,9 @@ use burn::{
 };
 
 use crate::{
+    config::ProjectConfig,
     data::{NormStats, TrigDataGenerator},
     rnn::TrainingMode,
-    train::TrainingConfig,
 };
 
 #[derive(Debug)]
@@ -143,13 +143,14 @@ pub fn infer<B: Backend>(
     device: B::Device,
     steps: usize,
 ) -> (Vec<f32>, Vec<f32>) {
-    let config = TrainingConfig::load(format!("{artifact_dir}/config.json"))
-        .expect("Config should exist for the model; run train first");
+    let ProjectConfig { model, training } =
+        ProjectConfig::load(format!("{artifact_dir}/config.json"))
+            .expect("Config should exist for the model; run train first");
     let record = CompactRecorder::new()
         .load(format!("{artifact_dir}/model").into(), &device)
         .expect("Trained model should exist; run train first");
 
-    let model = config.model.init::<B>(&device).load_record(record);
+    let model = model.init::<B>(&device).load_record(record);
 
     // Load normalization stats from training
     let norm_stats = load_norm_stats(artifact_dir);
@@ -220,10 +221,10 @@ pub fn infer<B: Backend>(
     let loss = InferenceLoss::compute(
         &normalized_preds,
         &normalized_labels,
-        config.loss_decay_gamma,
+        training.loss_decay_gamma,
     );
     loss.print_analysis(
-        config.loss_decay_gamma,
+        training.loss_decay_gamma,
         &normalized_preds,
         &normalized_labels,
     );
@@ -231,7 +232,7 @@ pub fn infer<B: Backend>(
     // Also report raw (denormalized) loss for interpretability
     log::info!("");
     log::info!("=== Raw (Denormalized) Loss ===");
-    let raw_loss = InferenceLoss::compute(&denorm_preds, &raw_labels, config.loss_decay_gamma);
+    let raw_loss = InferenceLoss::compute(&denorm_preds, &raw_labels, training.loss_decay_gamma);
     log::info!("  Raw MSE:  {:.6}", raw_loss.mse);
     log::info!("  Raw RMSE: {:.6}", raw_loss.rmse);
 

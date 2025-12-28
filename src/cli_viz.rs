@@ -38,13 +38,11 @@ fn run_app(
     loop {
         terminal.draw(|f| ui(f, pred, actual, title))?;
 
-        if let event::Event::Key(key) = event::read()? {
-            if key.kind == KeyEventKind::Press {
-                if let KeyCode::Char('q') | KeyCode::Esc = key.code {
+        if let event::Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+                && let KeyCode::Char('q') | KeyCode::Esc = key.code {
                     return Ok(());
                 }
-            }
-        }
     }
 }
 
