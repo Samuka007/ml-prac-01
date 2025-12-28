@@ -112,17 +112,36 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: TrainingConfig, dev
     };
     let k_steps = config.k_steps;
 
+    // Create training dataset and get normalization stats
+    let train_dataset = TrigDataset::new(2000, 100, Some(0.0), 4, k_steps);
+    let norm_stats = train_dataset.norm_stats.clone();
+
+    // Save normalization stats for inference
+    let norm_stats_path = format!("{artifact_dir}/norm_stats.json");
+    let norm_json = serde_json::json!({
+        "mean": norm_stats.mean,
+        "std": norm_stats.std
+    });
+    std::fs::write(
+        &norm_stats_path,
+        serde_json::to_string_pretty(&norm_json).unwrap(),
+    )
+    .expect("Should be able to save norm stats");
+    log::info!("Saved normalization stats to {}", norm_stats_path);
+
     let dataloader_train = DataLoaderBuilder::new(batcher.clone())
         .batch_size(config.batch_size)
         // .shuffle(config.seed)
         .num_workers(config.num_workers)
-        .build(TrigDataset::new(2000, 100, Some(0.0), 4, k_steps));
+        .build(train_dataset);
 
+    // Use same normalization stats for validation dataset
+    let valid_dataset = TrigDataset::new_with_stats(100, 100, Some(0.0), 4, k_steps, norm_stats);
     let dataloader_test = DataLoaderBuilder::new(batcher.clone())
         .batch_size(config.batch_size)
         // .shuffle(config.seed)
         .num_workers(config.num_workers)
-        .build(TrigDataset::new(100, 100, Some(0.0), 4, k_steps));
+        .build(valid_dataset);
 
     let learner = LearnerBuilder::new(artifact_dir)
         .metric_train_numeric(LossMetric::new())

@@ -3,7 +3,11 @@ use burn::{
     record::{CompactRecorder, Recorder as _},
 };
 
-use crate::{data::TrigDataGenerator, rnn::TrainingMode, train::TrainingConfig};
+use crate::{
+    data::{NormStats, TrigDataGenerator},
+    rnn::TrainingMode,
+    train::TrainingConfig,
+};
 
 #[derive(Debug)]
 pub struct InferenceLoss {
@@ -114,6 +118,26 @@ impl InferenceLoss {
     }
 }
 
+/// Load normalization stats from artifact directory
+fn load_norm_stats(artifact_dir: &str) -> NormStats {
+    let norm_stats_path = format!("{artifact_dir}/norm_stats.json");
+    let norm_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(&norm_stats_path)
+            .expect("norm_stats.json should exist; run train first"),
+    )
+    .expect("norm_stats.json should be valid JSON");
+
+    let mean = norm_json["mean"].as_f64().unwrap() as f32;
+    let std = norm_json["std"].as_f64().unwrap() as f32;
+
+    log::info!(
+        "Loaded normalization stats: mean={:.6}, std={:.6}",
+        mean,
+        std
+    );
+    NormStats { mean, std }
+}
+
 pub fn infer<B: Backend>(
     artifact_dir: &str,
     device: B::Device,
@@ -127,20 +151,37 @@ pub fn infer<B: Backend>(
 
     let model = config.model.init::<B>(&device).load_record(record);
 
+    // Load normalization stats from training
+    let norm_stats = load_norm_stats(artifact_dir);
+
     let steps_per_period = 100;
     let generator = TrigDataGenerator::new(steps_per_period, Some(0.0));
     // Generate 4 periods for warmup + 1 period for prediction targets (same as training)
     let full_sequence: Vec<f32> = generator.take(4 * steps_per_period + steps).collect();
     let seq_len = full_sequence.len() - steps;
-    let sequence = full_sequence[..seq_len].to_vec();
-    let labels = full_sequence[seq_len..].to_vec();
+
+    // Store raw labels for comparison (before normalization)
+    let raw_labels = full_sequence[seq_len..].to_vec();
+
+    // Normalize input sequence
+    let sequence: Vec<f32> = full_sequence[..seq_len]
+        .iter()
+        .map(|&x| norm_stats.normalize(x))
+        .collect();
+
+    // Normalize labels for loss computation
+    let normalized_labels: Vec<f32> = raw_labels
+        .iter()
+        .map(|&x| norm_stats.normalize(x))
+        .collect();
 
     let last_input = sequence[seq_len - 1];
     log::info!("=== Inference Debug ===");
     log::info!("seq_len: {}", seq_len);
-    log::info!("labels len: {}", labels.len());
-    log::info!("last_input (seq[-1]): {}", last_input);
-    log::info!("labels[0..5]: {:?}", &labels[..5]);
+    log::info!("labels len: {}", raw_labels.len());
+    log::info!("last_input (normalized seq[-1]): {}", last_input);
+    log::info!("raw labels[0..5]: {:?}", &raw_labels[..5]);
+    log::info!("normalized labels[0..5]: {:?}", &normalized_labels[..5]);
 
     let seq =
         Tensor::<B, 1, Float>::from_data(TensorData::new(sequence, Shape::new([seq_len])), &device);
@@ -160,15 +201,40 @@ pub fn infer<B: Backend>(
 
     log::info!("outputs shape: {:?}", outputs.dims());
     log::info!(
-        "outputs[0, 0..5]: {:?}",
+        "normalized outputs[0, 0..5]: {:?}",
         outputs.clone().narrow(1, 0, 5).into_data().to_vec::<f32>()
     );
 
-    // Extract float values from tensor
-    let pred_floats: Vec<f32> = outputs.into_data().to_vec::<f32>().unwrap();
+    // Extract float values from tensor (these are in normalized space)
+    let normalized_preds: Vec<f32> = outputs.into_data().to_vec::<f32>().unwrap();
 
-    let loss = InferenceLoss::compute(&pred_floats, &labels, config.loss_decay_gamma);
-    loss.print_analysis(config.loss_decay_gamma, &pred_floats, &labels);
+    // Denormalize predictions for display
+    let denorm_preds: Vec<f32> = normalized_preds
+        .iter()
+        .map(|&x| norm_stats.denormalize(x))
+        .collect();
 
-    (pred_floats, labels)
+    log::info!("denormalized outputs[0..5]: {:?}", &denorm_preds[..5]);
+
+    // Compute loss in normalized space (same as training)
+    let loss = InferenceLoss::compute(
+        &normalized_preds,
+        &normalized_labels,
+        config.loss_decay_gamma,
+    );
+    loss.print_analysis(
+        config.loss_decay_gamma,
+        &normalized_preds,
+        &normalized_labels,
+    );
+
+    // Also report raw (denormalized) loss for interpretability
+    log::info!("");
+    log::info!("=== Raw (Denormalized) Loss ===");
+    let raw_loss = InferenceLoss::compute(&denorm_preds, &raw_labels, config.loss_decay_gamma);
+    log::info!("  Raw MSE:  {:.6}", raw_loss.mse);
+    log::info!("  Raw RMSE: {:.6}", raw_loss.rmse);
+
+    // Return denormalized predictions and raw labels for visualization
+    (denorm_preds, raw_labels)
 }

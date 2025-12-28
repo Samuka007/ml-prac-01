@@ -11,6 +11,41 @@ use rand::{Rng, rngs::ThreadRng};
 
 use crate::rnn::TrainingParams;
 
+/// Normalization statistics for input data
+#[derive(Clone, Debug, Default)]
+pub struct NormStats {
+    pub mean: f32,
+    pub std: f32,
+}
+
+impl NormStats {
+    /// Compute mean and std from a slice of values
+    pub fn from_data(data: &[f32]) -> Self {
+        let n = data.len() as f32;
+        let mean = data.iter().sum::<f32>() / n;
+        let variance = data.iter().map(|x| (x - mean).powi(2)).sum::<f32>() / n;
+        let std = variance.sqrt().max(1e-8); // avoid division by zero
+        Self { mean, std }
+    }
+
+    /// Normalize a value: (x - mean) / std
+    pub fn normalize(&self, x: f32) -> f32 {
+        (x - self.mean) / self.std
+    }
+
+    /// Denormalize a value: x * std + mean
+    pub fn denormalize(&self, x: f32) -> f32 {
+        x * self.std + self.mean
+    }
+
+    /// Normalize a slice in-place
+    pub fn normalize_slice(&self, data: &mut [f32]) {
+        for x in data.iter_mut() {
+            *x = self.normalize(*x);
+        }
+    }
+}
+
 pub struct TrigDataGenerator {
     x: f32,
     step: f32,
@@ -45,6 +80,7 @@ impl Iterator for TrigDataGenerator {
 
 pub struct TrigDataset {
     dataset: InMemDataset<TrigItem>,
+    pub norm_stats: NormStats,
 }
 
 impl TrigDataset {
@@ -55,19 +91,79 @@ impl TrigDataset {
         period: usize,
         k_steps: usize,
     ) -> Self {
-        let mut items = vec![];
+        // First pass: collect all data to compute normalization stats
+        let mut all_sequences: Vec<Vec<f32>> = vec![];
+        let mut all_targets: Vec<Vec<f32>> = vec![];
+        let mut all_values: Vec<f32> = vec![];
+
         for _ in 0..num_sequences {
             let generator = TrigDataGenerator::new(step_per_period, start_pos);
-            // Generate seq_len + k_steps values, last k_steps become targets
             let full_sequence: Vec<f32> =
                 generator.take(period * step_per_period + k_steps).collect();
             let seq_len = full_sequence.len() - k_steps;
             let sequence = full_sequence[..seq_len].to_vec();
             let targets = full_sequence[seq_len..].to_vec();
+
+            // Collect all values for computing stats
+            all_values.extend(&sequence);
+            all_values.extend(&targets);
+
+            all_sequences.push(sequence);
+            all_targets.push(targets);
+        }
+
+        // Compute normalization statistics from all data
+        let norm_stats = NormStats::from_data(&all_values);
+        log::info!(
+            "Normalization stats: mean={:.6}, std={:.6}",
+            norm_stats.mean,
+            norm_stats.std
+        );
+
+        // Second pass: normalize all sequences and targets
+        let mut items = vec![];
+        for (mut sequence, mut targets) in all_sequences.into_iter().zip(all_targets.into_iter()) {
+            norm_stats.normalize_slice(&mut sequence);
+            norm_stats.normalize_slice(&mut targets);
+            items.push(TrigItem { sequence, targets });
+        }
+
+        let dataset = InMemDataset::new(items);
+        Self {
+            dataset,
+            norm_stats,
+        }
+    }
+
+    /// Create dataset with pre-computed normalization stats (for validation/test)
+    pub fn new_with_stats(
+        num_sequences: usize,
+        step_per_period: usize,
+        start_pos: Option<f32>,
+        period: usize,
+        k_steps: usize,
+        norm_stats: NormStats,
+    ) -> Self {
+        let mut items = vec![];
+        for _ in 0..num_sequences {
+            let generator = TrigDataGenerator::new(step_per_period, start_pos);
+            let full_sequence: Vec<f32> =
+                generator.take(period * step_per_period + k_steps).collect();
+            let seq_len = full_sequence.len() - k_steps;
+            let mut sequence = full_sequence[..seq_len].to_vec();
+            let mut targets = full_sequence[seq_len..].to_vec();
+
+            // Normalize using provided stats
+            norm_stats.normalize_slice(&mut sequence);
+            norm_stats.normalize_slice(&mut targets);
+
             items.push(TrigItem { sequence, targets });
         }
         let dataset = InMemDataset::new(items);
-        Self { dataset }
+        Self {
+            dataset,
+            norm_stats,
+        }
     }
 }
 
