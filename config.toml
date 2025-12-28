@@ -3,7 +3,7 @@
 # Use Teacher Forcing to learn correct mapping first
 # This helps the model learn the input-output relationship
 # without the compounding error problem of autoregressive training
-[training]
+[hyperparameters]
 epochs = 30
 batch_size = 64
 num_workers = 4
@@ -11,8 +11,11 @@ seed = 42
 learning_rate = 0.001
 grad_clip_norm = 1.0
 k_steps = 100
-training_mode = "teacher_forcing"
-loss_decay_gamma = 1.0
+# training_mode = "teacher_forcing"
+# loss_decay_gamma = 1.0
+
+[training]
+teacher_forcing.loss_decay_gamma = 1.0
 
 [model]
 hidden_size = 1024

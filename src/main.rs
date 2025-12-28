@@ -78,14 +78,13 @@ fn main() {
             crate::train::train::<MyAutodiffBackend>(&args.artifact_dir, config, device.clone());
         }
         Commands::Infer { viz } => {
-            todo!()
-            // log::info!("Running inference");
-            // let (pred, actual) =
-            //     crate::infer::infer::<MyBackend>(&args.artifact_dir, device.clone(), 100);
+            log::info!("Running inference");
+            let (pred, actual) =
+                crate::infer::infer::<MyBackend>(&args.artifact_dir, device.clone(), 100);
 
-            // if viz && let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
-            //     log::error!("Error showing chart: {}", e);
-            // }
+            if viz && let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
+                log::error!("Error showing chart: {}", e);
+            }
         }
     }
 }

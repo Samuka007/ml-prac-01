@@ -8,7 +8,7 @@ use burn::{
     record::CompactRecorder,
     tensor::backend::AutodiffBackend,
     train::{
-        LearnerBuilder, LearningStrategy, RegressionOutput, TrainOutput, TrainStep,
+        LearnerBuilder, LearningStrategy, RegressionOutput, TrainOutput, TrainStep, ValidStep,
         metric::LossMetric,
     },
 };
@@ -139,17 +139,10 @@ impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B>
     fn step(&self, batch: TrigBatch<B>) -> burn::train::TrainOutput<RegressionOutput<B>> {
         let k_steps = batch.targets.dims()[1];
 
-        let [batch_size, seq_length] = batch.seq.dims();
+        let [_batch_size, seq_length] = batch.seq.dims();
         let device = batch.seq.device();
 
-        let mut hidden = Tensor::zeros([batch_size, self.d_hidden], &device);
-
-        for t in 0..(seq_length - 1) {
-            let input = batch.seq.clone().narrow(1, t, 1); // [batch, 1]
-            hidden = self
-                .tanh
-                .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
-        }
+        let mut hidden = self.warmup(batch.seq.clone(), None);
 
         let mut outputs: Vec<Tensor<B, 2>> = Vec::with_capacity(k_steps);
         let mut last_input = batch.seq.narrow(1, seq_length - 1, 1);
@@ -221,5 +214,76 @@ impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B>
 
         let item = RegressionOutput::new(loss, stacked, batch.targets);
         TrainOutput::new(self, item.loss.backward(), item)
+    }
+}
+
+impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
+    fn step(&self, batch: TrigBatch<B>) -> RegressionOutput<B> {
+        let k_steps = batch.targets.dims()[1];
+        let [batch_size, seq_length] = batch.seq.dims();
+        let device = batch.seq.device();
+
+        let mut hidden = Tensor::zeros([batch_size, self.d_hidden], &device);
+
+        for t in 0..(seq_length - 1) {
+            let input = batch.seq.clone().narrow(1, t, 1); // [batch, 1]
+            hidden = self
+                .tanh
+                .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
+        }
+
+        let mut outputs: Vec<Tensor<B, 2>> = Vec::with_capacity(k_steps);
+        let mut last_input = batch.seq.narrow(1, seq_length - 1, 1);
+
+        // Use training params from batch
+        let (regressive, weights) = match batch.training {
+            TrainingMode::AutoRegressive { loss_decay_gamma } => {
+                // Exponential decay weights: [γ^0, γ^1, γ^2, ..., γ^(K-1)]
+                let weights: Vec<f32> = (0..k_steps)
+                    .map(|t| loss_decay_gamma.powi(t as i32))
+                    .collect();
+                let weight_sum: f32 = weights.iter().sum();
+                let weights_tensor = Tensor::<B, 1>::from_floats(weights.as_slice(), &device)
+                    .unsqueeze::<2>()  // [1, K]
+                    / weight_sum; // normalize so weights sum to 1
+
+                (true, weights_tensor)
+            }
+            TrainingMode::TeacherForcing { loss_decay_gamma } => {
+                let weights: Vec<f32> = (0..k_steps)
+                    .map(|t| loss_decay_gamma.powi(t as i32))
+                    .collect();
+                let weight_sum: f32 = weights.iter().sum();
+                let weights_tensor = Tensor::<B, 1>::from_floats(weights.as_slice(), &device)
+                    .unsqueeze::<2>()  // [1, K]
+                    / weight_sum; // normalize so weights sum to 1
+
+                (false, weights_tensor)
+            }
+        };
+
+        for t in 0..k_steps {
+            let input = last_input;
+            hidden = self
+                .tanh
+                .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
+            let output = self.w_hy.forward(hidden.clone());
+            outputs.push(output.clone());
+            last_input = if regressive {
+                output
+            } else {
+                batch.targets.clone().narrow(1, t, 1)
+            };
+        }
+
+        let stacked = Tensor::cat(outputs, 1);
+
+        // Weighted MSE: element-wise (output - target)^2 * weights, then mean over batch
+        let diff = stacked.clone() - batch.targets.clone();
+        let squared = diff.clone() * diff;
+        let weighted = squared * weights; // broadcast [batch, K] * [1, K]
+        let loss = weighted.mean();
+
+        RegressionOutput::new(loss, stacked, batch.targets)
     }
 }

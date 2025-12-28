@@ -3,12 +3,8 @@ use burn::{
     config::Config,
     nn::{Linear, LinearConfig, Tanh},
     prelude::*,
-    tensor::backend::AutodiffBackend,
-    train::{RegressionOutput, TrainOutput, TrainStep, ValidStep},
 };
 use schemars::JsonSchema;
-
-use crate::{data::TrigBatch, train::TrainingMode};
 
 #[derive(Module, Debug)]
 pub struct Rnn<B: Backend> {

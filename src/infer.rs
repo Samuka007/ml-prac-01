@@ -1,13 +1,12 @@
 use burn::{
     prelude::*,
     record::{CompactRecorder, Recorder as _},
-    train::{RegressionOutput, ValidStep},
 };
 
 use crate::{
     config::ProjectConfig,
-    data::{NormStats, TrigBatch, TrigDataGenerator},
-    rnn::Rnn,
+    data::{NormStats, TrigDataGenerator},
+    train::TrainingMode,
 };
 
 #[derive(Debug)]
@@ -146,7 +145,7 @@ pub fn infer<B: Backend>(
 ) -> (Vec<f32>, Vec<f32>) {
     let ProjectConfig {
         model,
-        hyperparameters,
+        hyperparameters: _,
         training,
     } = ProjectConfig::load(format!("{artifact_dir}/config.json"))
         .expect("Config should exist for the model; run train first");
@@ -161,7 +160,7 @@ pub fn infer<B: Backend>(
 
     let steps_per_period = 100;
     let generator = TrigDataGenerator::new(steps_per_period, Some(0.0));
-    // Generate 4 periods for warmup + 1 period for prediction targets (same as training)
+
     let full_sequence: Vec<f32> = generator.take(4 * steps_per_period + steps).collect();
     let seq_len = full_sequence.len() - steps;
 
@@ -180,7 +179,15 @@ pub fn infer<B: Backend>(
         .map(|&x| norm_stats.normalize(x))
         .collect();
 
-    let last_input = sequence[seq_len - 1];
+    let seq =
+        Tensor::<B, 1, Float>::from_data(TensorData::new(sequence, Shape::new([seq_len])), &device);
+    let seq = Tensor::stack(vec![seq], 0);
+    let mut outputs: Vec<Tensor<B, 2>> = Vec::with_capacity(steps);
+
+    let mut last_input = seq.clone().narrow(1, seq_len - 1, 1);
+
+    let mut hidden = model.warmup(seq, None);
+
     log::info!("=== Inference Debug ===");
     log::info!("seq_len: {}", seq_len);
     log::info!("labels len: {}", raw_labels.len());
@@ -188,30 +195,16 @@ pub fn infer<B: Backend>(
     log::info!("raw labels[0..5]: {:?}", &raw_labels[..5]);
     log::info!("normalized labels[0..5]: {:?}", &normalized_labels[..5]);
 
-    let seq =
-        Tensor::<B, 1, Float>::from_data(TensorData::new(sequence, Shape::new([seq_len])), &device);
-    let seq = Tensor::stack(vec![seq], 0);
-
-    // Create dummy targets tensor for forward_k_steps (not used in autoregressive mode)
-    let dummy_targets = Tensor::<B, 2, Float>::zeros([1, steps], &device);
-
-    // Use forward_k_steps directly (same as training)
-    let (outputs, _) = model.forward_k_steps(
-        seq,
-        dummy_targets,
-        steps,
-        // TrainingMode::Autoregressive,
-        None,
-    );
-
-    log::info!("outputs shape: {:?}", outputs.dims());
-    log::info!(
-        "normalized outputs[0, 0..5]: {:?}",
-        outputs.clone().narrow(1, 0, 5).into_data().to_vec::<f32>()
-    );
+    for _t in 0..(steps - 1) {
+        (last_input, hidden) = model.forward_step(last_input, hidden.clone());
+        outputs.push(last_input.clone());
+    }
 
     // Extract float values from tensor (these are in normalized space)
-    let normalized_preds: Vec<f32> = outputs.into_data().to_vec::<f32>().unwrap();
+    let normalized_preds: Vec<f32> = outputs
+        .into_iter()
+        .map(|t| t.into_data().to_vec().unwrap()[0])
+        .collect();
 
     // Denormalize predictions for display
     let denorm_preds: Vec<f32> = normalized_preds
@@ -221,57 +214,21 @@ pub fn infer<B: Backend>(
 
     log::info!("denormalized outputs[0..5]: {:?}", &denorm_preds[..5]);
 
+    let loss_decay_gamma = match training {
+        TrainingMode::AutoRegressive { loss_decay_gamma } => loss_decay_gamma,
+        TrainingMode::TeacherForcing { loss_decay_gamma } => loss_decay_gamma,
+    };
     // Compute loss in normalized space (same as training)
-    let loss = InferenceLoss::compute(
-        &normalized_preds,
-        &normalized_labels,
-        training.loss_decay_gamma,
-    );
-    loss.print_analysis(
-        training.loss_decay_gamma,
-        &normalized_preds,
-        &normalized_labels,
-    );
+    let loss = InferenceLoss::compute(&normalized_preds, &normalized_labels, loss_decay_gamma);
+    loss.print_analysis(loss_decay_gamma, &normalized_preds, &normalized_labels);
 
     // Also report raw (denormalized) loss for interpretability
     log::info!("");
     log::info!("=== Raw (Denormalized) Loss ===");
-    let raw_loss = InferenceLoss::compute(&denorm_preds, &raw_labels, training.loss_decay_gamma);
+    let raw_loss = InferenceLoss::compute(&denorm_preds, &raw_labels, loss_decay_gamma);
     log::info!("  Raw MSE:  {:.6}", raw_loss.mse);
     log::info!("  Raw RMSE: {:.6}", raw_loss.rmse);
 
     // Return denormalized predictions and raw labels for visualization
     (denorm_preds, raw_labels)
-}
-
-impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
-    fn step(&self, batch: TrigBatch<B>) -> RegressionOutput<B> {
-        let k_steps = batch.targets.dims()[1];
-        let device = batch.seq.device();
-
-        // Use training params from batch
-        let mode = batch.training_params.mode;
-        let gamma = batch.training_params.loss_decay_gamma;
-
-        let (outputs, _) = self.forward_k_steps(
-            batch.seq.clone(),
-            batch.targets.clone(),
-            k_steps,
-            // mode,
-            None,
-        );
-
-        // Exponential decay weights for validation too
-        let weights: Vec<f32> = (0..k_steps).map(|t| gamma.powi(t as i32)).collect();
-        let weight_sum: f32 = weights.iter().sum();
-        let weights_tensor =
-            Tensor::<B, 1>::from_floats(weights.as_slice(), &device).unsqueeze::<2>() / weight_sum;
-
-        let diff = outputs.clone() - batch.targets.clone();
-        let squared = diff.clone() * diff;
-        let weighted = squared * weights_tensor;
-        let loss = weighted.mean();
-
-        RegressionOutput::new(loss, outputs, batch.targets)
-    }
 }
