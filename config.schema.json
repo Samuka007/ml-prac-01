@@ -42,7 +42,7 @@
         "loss_decay_gamma",
         "num_workers",
         "seed",
-        "use_autoregressive"
+        "training_mode"
       ],
       "properties": {
         "batch_size": {
@@ -90,11 +90,34 @@
           "format": "uint64",
           "minimum": 0.0
         },
-        "use_autoregressive": {
+        "training_mode": {
           "description": "Training mode: false=teacher forcing (fast), true=autoregressive (accurate)",
-          "type": "boolean"
+          "allOf": [
+            {
+              "$ref": "#/definitions/TrainingMode"
+            }
+          ]
         }
       }
+    },
+    "TrainingMode": {
+      "description": "Training mode for K-step loss computation",
+      "oneOf": [
+        {
+          "description": "Use ground truth inputs at each timestep (faster convergence)",
+          "type": "string",
+          "enum": [
+            "teacher_forcing"
+          ]
+        },
+        {
+          "description": "Use model's own predictions as input (better multi-step accuracy)",
+          "type": "string",
+          "enum": [
+            "auto_regressive"
+          ]
+        }
+      ]
     }
   }
 }

@@ -8,11 +8,11 @@ use std::fs;
 use crate::config::ProjectConfig;
 
 mod cli_viz;
-pub mod config;
+mod config;
 mod data;
 mod infer;
-pub mod rnn;
-pub mod train;
+mod rnn;
+mod train;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
@@ -78,13 +78,14 @@ fn main() {
             crate::train::train::<MyAutodiffBackend>(&args.artifact_dir, config, device.clone());
         }
         Commands::Infer { viz } => {
-            log::info!("Running inference");
-            let (pred, actual) =
-                crate::infer::infer::<MyBackend>(&args.artifact_dir, device.clone(), 100);
+            todo!()
+            // log::info!("Running inference");
+            // let (pred, actual) =
+            //     crate::infer::infer::<MyBackend>(&args.artifact_dir, device.clone(), 100);
 
-            if viz && let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
-                log::error!("Error showing chart: {}", e);
-            }
+            // if viz && let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
+            //     log::error!("Error showing chart: {}", e);
+            // }
         }
     }
 }

@@ -1,43 +1,38 @@
 use burn::{
+    Tensor,
     config::Config,
     data::dataloader::DataLoaderBuilder,
     module::Module,
     optim::AdamConfig,
+    prelude::Backend,
     record::CompactRecorder,
     tensor::backend::AutodiffBackend,
-    train::{LearnerBuilder, LearningStrategy, metric::LossMetric},
+    train::{
+        LearnerBuilder, LearningStrategy, RegressionOutput, TrainOutput, TrainStep,
+        metric::LossMetric,
+    },
 };
 use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     config::ProjectConfig,
-    data::{TrigBatcher, TrigDataset},
-    rnn::{TrainingMode, TrainingParams},
+    data::{TrigBatch, TrigBatcher, TrigDataset},
+    rnn::Rnn,
 };
 
-/// Training configuration for RNN time series prediction.
-///
-/// All parameters can be set via TOML config files. The JSON schema is auto-generated
-/// from this struct using the `schemars` crate via `cargo run --bin gen_schema`.
-///
-/// # Training Modes
-///
-/// - `use_autoregressive = false` (Teacher Forcing): Uses ground truth values at each
-///   timestep during training. Faster convergence but may suffer from exposure bias.
-///
-/// - `use_autoregressive = true` (Autoregressive): Uses model's own predictions as input
-///   at each timestep. Better matches inference behavior and improves multi-step accuracy.
-///
-/// # K-Step Loss
-///
-/// The model predicts K future steps and computes a weighted loss with exponential decay:
-/// Loss = Σ(γ^t * MSE(pred_t, target_t)) where t ∈ [0, K-1]
-///
-/// - `loss_decay_gamma = 1.0`: All steps weighted equally
-/// - `loss_decay_gamma = 0.9`: Exponential decay (default, balanced)
-/// - `loss_decay_gamma = 0.0`: Only last step matters
+/// Training mode for K-step loss computation
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TrainingMode {
+    /// Use ground truth inputs at each timestep (faster convergence)
+    TeacherForcing { loss_decay_gamma: f32 },
+    /// Use model's own predictions as input (better multi-step accuracy)
+    AutoRegressive { loss_decay_gamma: f32 },
+}
+
 #[derive(Config, Debug, JsonSchema)]
-pub struct TrainingConfig {
+pub struct HyperParameters {
     /// Number of training epochs (default: 10, recommended: 50+)
     #[config(default = 10)]
     pub epochs: usize,
@@ -65,14 +60,6 @@ pub struct TrainingConfig {
     /// Number of future steps to predict for multi-step loss computation (default: 10)
     #[config(default = 10)]
     pub k_steps: usize,
-
-    /// Training mode: false=teacher forcing (fast), true=autoregressive (accurate)
-    #[config(default = false)]
-    pub use_autoregressive: bool,
-
-    /// K-step loss decay factor: γ^t for step t (1.0=uniform, 0.9=decay, 0.0=last only)
-    #[config(default = 0.9)]
-    pub loss_decay_gamma: f32,
 }
 
 fn create_artifact_dir(artifact_dir: &str) {
@@ -86,24 +73,16 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: ProjectConfig, devi
         .save(format!("{artifact_dir}/config.toml"))
         .expect("Config should be saved successfully");
 
-    let ProjectConfig { model, training } = config;
+    let ProjectConfig {
+        model,
+        hyperparameters,
+        training,
+    } = config;
     create_artifact_dir(artifact_dir);
-    B::seed(&device, training.seed);
+    B::seed(&device, hyperparameters.seed);
 
-    let training_mode = if training.use_autoregressive {
-        TrainingMode::Autoregressive
-    } else {
-        TrainingMode::TeacherForcing
-    };
-
-    let batcher = TrigBatcher {
-        training_params: TrainingParams {
-            mode: training_mode,
-            loss_decay_gamma: training.loss_decay_gamma,
-            teacher_forcing_ratio: 0.5,
-        },
-    };
-    let k_steps = training.k_steps;
+    let batcher = TrigBatcher { training };
+    let k_steps = hyperparameters.k_steps;
 
     // Create training dataset and get normalization stats
     let train_dataset = TrigDataset::new(2000, 100, Some(0.0), 4, k_steps);
@@ -123,17 +102,15 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: ProjectConfig, devi
     log::info!("Saved normalization stats to {}", norm_stats_path);
 
     let dataloader_train = DataLoaderBuilder::new(batcher.clone())
-        .batch_size(training.batch_size)
-        // .shuffle(training.seed)
-        .num_workers(training.num_workers)
+        .batch_size(hyperparameters.batch_size)
+        .num_workers(hyperparameters.num_workers)
         .build(train_dataset);
 
     // Use same normalization stats for validation dataset
     let valid_dataset = TrigDataset::new_with_stats(100, 100, Some(0.0), 4, k_steps, norm_stats);
     let dataloader_test = DataLoaderBuilder::new(batcher.clone())
-        .batch_size(training.batch_size)
-        // .shuffle(training.seed)
-        .num_workers(training.num_workers)
+        .batch_size(hyperparameters.batch_size)
+        .num_workers(hyperparameters.num_workers)
         .build(valid_dataset);
 
     let learner = LearnerBuilder::new(&artifact_dir)
@@ -142,12 +119,12 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: ProjectConfig, devi
         .with_file_checkpointer(CompactRecorder::new())
         .learning_strategy(LearningStrategy::SingleDevice(device.clone()))
         .grads_accumulation(1)
-        .num_epochs(training.epochs)
+        .num_epochs(hyperparameters.epochs)
         .summary()
         .build(
             model.init::<B>(&device),
             AdamConfig::new().init(),
-            training.learning_rate,
+            hyperparameters.learning_rate,
         );
 
     let result = learner.fit(dataloader_train, dataloader_test);
@@ -156,4 +133,93 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: ProjectConfig, devi
         .model
         .save_file(format!("{artifact_dir}/model"), &CompactRecorder::new())
         .expect("Trained model should be saved successfully");
+}
+
+impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
+    fn step(&self, batch: TrigBatch<B>) -> burn::train::TrainOutput<RegressionOutput<B>> {
+        let k_steps = batch.targets.dims()[1];
+
+        let [batch_size, seq_length] = batch.seq.dims();
+        let device = batch.seq.device();
+
+        let mut hidden = Tensor::zeros([batch_size, self.d_hidden], &device);
+
+        for t in 0..(seq_length - 1) {
+            let input = batch.seq.clone().narrow(1, t, 1); // [batch, 1]
+            hidden = self
+                .tanh
+                .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
+        }
+
+        let mut outputs: Vec<Tensor<B, 2>> = Vec::with_capacity(k_steps);
+        let mut last_input = batch.seq.narrow(1, seq_length - 1, 1);
+
+        // Use training params from batch
+        let (regressive, weights) = match batch.training {
+            TrainingMode::AutoRegressive { loss_decay_gamma } => {
+                // Exponential decay weights: [γ^0, γ^1, γ^2, ..., γ^(K-1)]
+                let weights: Vec<f32> = (0..k_steps)
+                    .map(|t| loss_decay_gamma.powi(t as i32))
+                    .collect();
+                let weight_sum: f32 = weights.iter().sum();
+                let weights_tensor = Tensor::<B, 1>::from_floats(weights.as_slice(), &device)
+                    .unsqueeze::<2>()  // [1, K]
+                    / weight_sum; // normalize so weights sum to 1
+
+                (true, weights_tensor)
+            }
+            TrainingMode::TeacherForcing { loss_decay_gamma } => {
+                let weights: Vec<f32> = (0..k_steps)
+                    .map(|t| loss_decay_gamma.powi(t as i32))
+                    .collect();
+                let weight_sum: f32 = weights.iter().sum();
+                let weights_tensor = Tensor::<B, 1>::from_floats(weights.as_slice(), &device)
+                    .unsqueeze::<2>()  // [1, K]
+                    / weight_sum; // normalize so weights sum to 1
+
+                (false, weights_tensor)
+            }
+        };
+
+        for t in 0..k_steps {
+            let input = last_input;
+            hidden = self
+                .tanh
+                .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
+            let output = self.w_hy.forward(hidden.clone());
+            outputs.push(output.clone());
+            last_input = if regressive {
+                output
+            } else {
+                batch.targets.clone().narrow(1, t, 1)
+            };
+        }
+
+        let stacked = Tensor::cat(outputs, 1);
+
+        // Debug: print outputs every 1000 iterations to track training progress
+        static ITER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let iter = ITER_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if iter.is_multiple_of(1000) {
+            log::debug!(
+                "[iter {}] outputs[0, 0..5]: {:?}",
+                iter,
+                stacked
+                    .clone()
+                    .narrow(0, 0, 1)
+                    .narrow(1, 0, 5)
+                    .into_data()
+                    .to_vec::<f32>()
+            );
+        }
+
+        // Weighted MSE: element-wise (output - target)^2 * weights, then mean over batch
+        let diff = stacked.clone() - batch.targets.clone();
+        let squared = diff.clone() * diff;
+        let weighted = squared * weights; // broadcast [batch, K] * [1, K]
+        let loss = weighted.mean();
+
+        let item = RegressionOutput::new(loss, stacked, batch.targets);
+        TrainOutput::new(self, item.loss.backward(), item)
+    }
 }

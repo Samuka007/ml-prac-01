@@ -1,21 +1,26 @@
 use burn::config::Config;
 use schemars::JsonSchema;
 
-use crate::{rnn::RnnConfig, train::TrainingConfig};
+use crate::{
+    rnn::RnnConfig,
+    train::{HyperParameters, TrainingMode},
+};
 
 #[derive(Config, Debug, JsonSchema)]
 pub struct ProjectConfig {
-    // pub output_dir: String,
     pub model: RnnConfig,
-    pub training: TrainingConfig,
+    pub hyperparameters: HyperParameters,
+    pub training: TrainingMode,
 }
 
 impl Default for ProjectConfig {
     fn default() -> Self {
         Self {
-            // output_dir: "./bin".to_string(),
             model: RnnConfig::new(),
-            training: TrainingConfig::new(),
+            hyperparameters: HyperParameters::new(),
+            training: TrainingMode::TeacherForcing {
+                loss_decay_gamma: 1.0,
+            },
         }
     }
 }
