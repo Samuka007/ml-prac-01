@@ -1,7 +1,7 @@
 use burn::{
     Tensor,
     config::Config,
-    nn::{Linear, LinearConfig, Tanh},
+    nn::{Linear, LinearConfig, Relu},
     prelude::*,
 };
 use schemars::JsonSchema;
@@ -11,7 +11,7 @@ pub struct Rnn<B: Backend> {
     pub w_xh: Linear<B>,
     pub w_hh: Linear<B>,
     pub w_hy: Linear<B>,
-    pub tanh: Tanh,
+    pub relu: Relu,
     pub d_hidden: usize,
 }
 
@@ -31,7 +31,7 @@ impl<B: Backend> Rnn<B> {
         for t in 0..(seq_length - 1) {
             let input = x.clone().narrow(1, t, 1);
             hidden = self
-                .tanh
+                .relu
                 .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
         }
 
@@ -49,7 +49,7 @@ impl<B: Backend> Rnn<B> {
         hidden: Tensor<B, 2>,
     ) -> (Tensor<B, 2>, Tensor<B, 2>) {
         let hidden = self
-            .tanh
+            .relu
             .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
         // Remove tanh on output to allow unbounded predictions
         let output = self.w_hy.forward(hidden.clone());
@@ -94,7 +94,7 @@ impl RnnConfig {
             w_xh: conf_xh.init(device),
             w_hh: conf_hh.init(device),
             w_hy: conf_hy.init(device),
-            tanh: Tanh::new(),
+            relu: Relu::new(),
             d_hidden: self.hidden_size,
         }
     }

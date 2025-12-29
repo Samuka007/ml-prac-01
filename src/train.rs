@@ -77,7 +77,6 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: ProjectConfig, devi
         model,
         hyperparameters,
         training,
-        pretrained_model,
     } = config;
     create_artifact_dir(artifact_dir);
     B::seed(&device, hyperparameters.seed);
@@ -176,17 +175,11 @@ impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B>
         };
 
         for t in 0..k_steps {
-            let input = last_input;
-            hidden = self
-                .tanh
-                .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
-            let output = self.w_hy.forward(hidden.clone());
-            outputs.push(output.clone());
-            last_input = if regressive {
-                output
-            } else {
-                batch.targets.clone().narrow(1, t, 1)
-            };
+            (last_input, hidden) = self.forward_step(last_input, hidden);
+            outputs.push(last_input.clone());
+            if !regressive {
+                last_input = batch.targets.clone().narrow(1, t, 1);
+            }
         }
 
         let stacked = Tensor::cat(outputs, 1);
@@ -221,17 +214,10 @@ impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B>
 impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
     fn step(&self, batch: TrigBatch<B>) -> RegressionOutput<B> {
         let k_steps = batch.targets.dims()[1];
-        let [batch_size, seq_length] = batch.seq.dims();
+        let [_batch_size, seq_length] = batch.seq.dims();
         let device = batch.seq.device();
 
-        let mut hidden = Tensor::zeros([batch_size, self.d_hidden], &device);
-
-        for t in 0..(seq_length - 1) {
-            let input = batch.seq.clone().narrow(1, t, 1); // [batch, 1]
-            hidden = self
-                .tanh
-                .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
-        }
+        let mut hidden = self.warmup(batch.seq.clone(), None);
 
         let mut outputs: Vec<Tensor<B, 2>> = Vec::with_capacity(k_steps);
         let mut last_input = batch.seq.narrow(1, seq_length - 1, 1);
@@ -264,17 +250,11 @@ impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
         };
 
         for t in 0..k_steps {
-            let input = last_input;
-            hidden = self
-                .tanh
-                .forward(self.w_xh.forward(input) + self.w_hh.forward(hidden));
-            let output = self.w_hy.forward(hidden.clone());
-            outputs.push(output.clone());
-            last_input = if regressive {
-                output
-            } else {
-                batch.targets.clone().narrow(1, t, 1)
-            };
+            (last_input, hidden) = self.forward_step(last_input, hidden);
+            outputs.push(last_input.clone());
+            if !regressive {
+                last_input = batch.targets.clone().narrow(1, t, 1);
+            }
         }
 
         let stacked = Tensor::cat(outputs, 1);

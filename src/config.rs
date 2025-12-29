@@ -11,7 +11,6 @@ pub struct ProjectConfig {
     pub model: RnnConfig,
     pub hyperparameters: HyperParameters,
     pub training: TrainingMode,
-    pub pretrained_model: Option<String>,
 }
 
 impl Default for ProjectConfig {
@@ -22,7 +21,6 @@ impl Default for ProjectConfig {
             training: TrainingMode::TeacherForcing {
                 loss_decay_gamma: 1.0,
             },
-            pretrained_model: None
         }
     }
 }

@@ -38,6 +38,9 @@ enum Commands {
         /// Show visualization chart
         #[arg(long, default_value = "false")]
         viz: bool,
+        /// Steps
+        #[arg(long, default_value = "100")]
+        steps: usize,
     },
 }
 
@@ -77,10 +80,10 @@ fn main() {
 
             crate::train::train::<MyAutodiffBackend>(&args.artifact_dir, config, device.clone());
         }
-        Commands::Infer { viz } => {
+        Commands::Infer { viz, steps } => {
             log::info!("Running inference");
             let (pred, actual) =
-                crate::infer::infer::<MyBackend>(&args.artifact_dir, device.clone(), 100);
+                crate::infer::infer::<MyBackend>(&args.artifact_dir, device.clone(), steps);
 
             if viz && let Err(e) = crate::cli_viz::show_chart(&pred, &actual, "Inference Result") {
                 log::error!("Error showing chart: {}", e);
