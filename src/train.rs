@@ -70,13 +70,14 @@ fn create_artifact_dir(artifact_dir: &str) {
 
 pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: ProjectConfig, device: B::Device) {
     config
-        .save(format!("{artifact_dir}/config.toml"))
+        .save(format!("{artifact_dir}/config.json"))
         .expect("Config should be saved successfully");
 
     let ProjectConfig {
         model,
         hyperparameters,
         training,
+        pretrained_model,
     } = config;
     create_artifact_dir(artifact_dir);
     B::seed(&device, hyperparameters.seed);
