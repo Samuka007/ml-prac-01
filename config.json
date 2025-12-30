@@ -1,0 +1,23 @@
+{
+  "$schema": "config.schema.json",
+  "model": {
+    "hidden_size": 1024
+  },
+  "hyperparameters": {
+    "epochs": 30,
+    "batch_size": 64,
+    "num_workers": 4,
+    "seed": 42,
+    "learning_rate": 0.001,
+    "grad_clip_norm": 1.0,
+    "k_steps": 100
+  },
+  "training": {
+    "teacher_forcing": {
+      "loss_decay_gamma": 1.0
+    }
+  },
+  "early_stopping": {
+    "patience": 5
+  }
+}

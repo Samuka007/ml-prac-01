@@ -1,6 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "ProjectConfig",
+  "title": "TrainingConfig",
+  "description": "Training configuration loaded from JSON files",
   "type": "object",
   "required": [
     "hyperparameters",
@@ -8,16 +9,35 @@
     "training"
   ],
   "properties": {
+    "early_stopping": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/EarlyStoppingConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "hyperparameters": {
       "$ref": "#/definitions/HyperParameters"
     },
     "model": {
       "$ref": "#/definitions/RnnConfig"
     },
-    "pretrained_model": {
-      "type": [
-        "string",
-        "null"
+    "optimizer": {
+      "default": {
+        "beta_1": 0.8999999761581421,
+        "beta_2": 0.9990000128746033,
+        "cautious_weight_decay": false,
+        "epsilon": 9.999999747378752e-6,
+        "grad_clipping": null,
+        "weight_decay": 0.00009999999747378752
+      },
+      "allOf": [
+        {
+          "$ref": "#/definitions/AdamWConfigProxy"
+        }
       ]
     },
     "training": {
@@ -25,6 +45,97 @@
     }
   },
   "definitions": {
+    "AdamWConfigProxy": {
+      "description": "Adam configuration.",
+      "type": "object",
+      "properties": {
+        "beta_1": {
+          "description": "Parameter for Adam.",
+          "default": 0.8999999761581421,
+          "type": "number",
+          "format": "float"
+        },
+        "beta_2": {
+          "description": "Parameter for Adam.",
+          "default": 0.9990000128746033,
+          "type": "number",
+          "format": "float"
+        },
+        "continous_weight_decay": {
+          "default": false,
+          "type": "boolean"
+        },
+        "epsilon": {
+          "description": "A value required for numerical stability.",
+          "default": 9.999999747378752e-6,
+          "type": "number",
+          "format": "float"
+        },
+        "grad_clipping": {
+          "description": "[Gradient Clipping](GradientClippingConfig) config.",
+          "default": null,
+          "anyOf": [
+            {
+              "$ref": "#/definitions/GradientClippingConfigProxy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "weight_decay": {
+          "description": "Weight decay config.",
+          "default": 0.00009999999747378752,
+          "type": "number",
+          "format": "float"
+        }
+      }
+    },
+    "EarlyStoppingConfig": {
+      "type": "object",
+      "required": [
+        "patience"
+      ],
+      "properties": {
+        "patience": {
+          "description": "Number of epochs with no improvement to wait before stopping",
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0.0
+        }
+      }
+    },
+    "GradientClippingConfigProxy": {
+      "description": "Gradient Clipping provides a way to mitigate exploding gradients",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "Value"
+          ],
+          "properties": {
+            "Value": {
+              "type": "number",
+              "format": "float"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "Norm"
+          ],
+          "properties": {
+            "Norm": {
+              "type": "number",
+              "format": "float"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "HyperParameters": {
       "type": "object",
       "required": [

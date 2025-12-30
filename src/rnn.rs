@@ -81,7 +81,7 @@ impl<B: Backend> Rnn<B> {
 pub struct RnnConfig {
     /// Dimension of the RNN hidden state (default: determined by caller, typically 1024)
     #[config(default = 1024)]
-    hidden_size: usize,
+    pub hidden_size: usize,
 }
 
 impl RnnConfig {

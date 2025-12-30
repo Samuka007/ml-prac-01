@@ -1,22 +1,27 @@
+use std::sync::Arc;
+
 use burn::{
     Tensor,
     config::Config,
-    data::dataloader::DataLoaderBuilder,
+    data::dataloader::{DataLoader, DataLoaderBuilder},
     module::Module,
-    optim::AdamConfig,
     prelude::Backend,
-    record::CompactRecorder,
+    record::{CompactRecorder, Recorder},
     tensor::backend::AutodiffBackend,
     train::{
-        LearnerBuilder, LearningStrategy, RegressionOutput, TrainOutput, TrainStep, ValidStep,
-        metric::LossMetric,
+        LearnerBuilder, LearningStrategy, MetricEarlyStoppingStrategy, RegressionOutput,
+        StoppingCondition, TrainOutput, TrainStep, ValidStep,
+        metric::{
+            LossMetric,
+            store::{Aggregate, Direction, Split},
+        },
     },
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::ProjectConfig,
+    config::TrainingConfig,
     data::{TrigBatch, TrigBatcher, TrigDataset},
     rnn::Rnn,
 };
@@ -62,30 +67,31 @@ pub struct HyperParameters {
     pub k_steps: usize,
 }
 
+#[derive(Config, Debug, JsonSchema)]
+pub struct EarlyStoppingConfig {
+    /// Number of epochs with no improvement to wait before stopping
+    #[config(default = 5)]
+    pub patience: usize,
+}
+
 fn create_artifact_dir(artifact_dir: &str) {
     // Remove existing artifacts before to get an accurate learner summary
     std::fs::remove_dir_all(artifact_dir).ok();
     std::fs::create_dir_all(artifact_dir).ok();
 }
 
-pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: ProjectConfig, device: B::Device) {
-    config
-        .save(format!("{artifact_dir}/config.json"))
-        .expect("Config should be saved successfully");
-
-    let ProjectConfig {
-        model,
-        hyperparameters,
-        training,
-    } = config;
-    create_artifact_dir(artifact_dir);
-    B::seed(&device, hyperparameters.seed);
-
+fn prepare_data<B0: AutodiffBackend, B1: Backend>(
+    training: TrainingMode,
+    artifact_dir: &str,
+    params: &HyperParameters,
+) -> (
+    Arc<dyn DataLoader<B0, TrigBatch<B0>>>,
+    Arc<dyn DataLoader<B1, TrigBatch<B1>>>,
+) {
     let batcher = TrigBatcher { training };
-    let k_steps = hyperparameters.k_steps;
 
     // Create training dataset and get normalization stats
-    let train_dataset = TrigDataset::new(2000, 100, Some(0.0), 4, k_steps);
+    let train_dataset = TrigDataset::new(2000, 100, Some(0.0), 4, params.k_steps);
     let norm_stats = train_dataset.norm_stats.clone();
 
     // Save normalization stats for inference
@@ -102,36 +108,98 @@ pub fn train<B: AutodiffBackend>(artifact_dir: &str, config: ProjectConfig, devi
     log::info!("Saved normalization stats to {}", norm_stats_path);
 
     let dataloader_train = DataLoaderBuilder::new(batcher.clone())
-        .batch_size(hyperparameters.batch_size)
-        .num_workers(hyperparameters.num_workers)
+        .batch_size(params.batch_size)
+        .num_workers(params.num_workers)
         .build(train_dataset);
 
     // Use same normalization stats for validation dataset
-    let valid_dataset = TrigDataset::new_with_stats(100, 100, Some(0.0), 4, k_steps, norm_stats);
+    let valid_dataset =
+        TrigDataset::new_with_stats(100, 100, Some(0.0), 4, params.k_steps, norm_stats);
     let dataloader_test = DataLoaderBuilder::new(batcher.clone())
-        .batch_size(hyperparameters.batch_size)
-        .num_workers(hyperparameters.num_workers)
+        .batch_size(params.batch_size)
+        .num_workers(params.num_workers)
         .build(valid_dataset);
 
-    let learner = LearnerBuilder::new(&artifact_dir)
-        .metric_train_numeric(LossMetric::new())
-        .metric_valid_numeric(LossMetric::new())
-        .with_file_checkpointer(CompactRecorder::new())
-        .learning_strategy(LearningStrategy::SingleDevice(device.clone()))
-        .grads_accumulation(1)
-        .num_epochs(hyperparameters.epochs)
-        .summary()
-        .build(
-            model.init::<B>(&device),
-            AdamConfig::new().init(),
-            hyperparameters.learning_rate,
+    (dataloader_train, dataloader_test)
+}
+
+pub fn train<B: AutodiffBackend>(
+    artifact_dir: &str,
+    config: crate::config::TrainingConfig,
+    device: B::Device,
+    pretrained_model_path: Option<String>,
+) {
+    create_artifact_dir(artifact_dir);
+
+    config
+        .save(format!("{artifact_dir}/config.json"))
+        .expect("Should save config");
+
+    let TrainingConfig {
+        model,
+        hyperparameters,
+        training,
+        optimizer,
+        early_stopping,
+    } = &config;
+
+    let HyperParameters {
+        epochs,
+        learning_rate,
+        ..
+    } = *hyperparameters;
+
+    B::seed(&device, hyperparameters.seed);
+
+    let recorder = CompactRecorder::new();
+
+    let mut model = model.init::<B>(&device);
+
+    if let Some(pretrained) = pretrained_model_path {
+        let record = recorder
+            .load(format!("{pretrained}/model").into(), &device)
+            .expect("Pretrained model not exist!");
+        model = model.load_record(record);
+    }
+
+    let model = model;
+
+    let train_metric = LossMetric::new();
+
+    let mut learner_builder = LearnerBuilder::new(&artifact_dir);
+
+    if let Some(early_stopping) = early_stopping {
+        let early_stoping_strategy = MetricEarlyStoppingStrategy::new(
+            &train_metric,
+            Aggregate::Mean,
+            Direction::Lowest,
+            Split::Train,
+            StoppingCondition::NoImprovementSince {
+                n_epochs: early_stopping.patience,
+            },
         );
+
+        learner_builder = learner_builder.early_stopping(early_stoping_strategy);
+    }
+
+    let learner = learner_builder
+        .metric_train_numeric(train_metric)
+        .metric_valid_numeric(LossMetric::new())
+        .with_file_checkpointer(recorder.clone())
+        .learning_strategy(LearningStrategy::SingleDevice(device))
+        .grads_accumulation(1)
+        .num_epochs(epochs)
+        .summary()
+        .build(model, optimizer.init(), learning_rate);
+
+    let (dataloader_train, dataloader_test) =
+        prepare_data(training.clone(), artifact_dir, hyperparameters);
 
     let result = learner.fit(dataloader_train, dataloader_test);
 
     result
         .model
-        .save_file(format!("{artifact_dir}/model"), &CompactRecorder::new())
+        .save_file(format!("{artifact_dir}/model"), &recorder)
         .expect("Trained model should be saved successfully");
 }
 
@@ -183,22 +251,6 @@ impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B>
         }
 
         let stacked = Tensor::cat(outputs, 1);
-
-        // Debug: print outputs every 1000 iterations to track training progress
-        static ITER_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let iter = ITER_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if iter.is_multiple_of(1000) {
-            log::debug!(
-                "[iter {}] outputs[0, 0..5]: {:?}",
-                iter,
-                stacked
-                    .clone()
-                    .narrow(0, 0, 1)
-                    .narrow(1, 0, 5)
-                    .into_data()
-                    .to_vec::<f32>()
-            );
-        }
 
         // Weighted MSE: element-wise (output - target)^2 * weights, then mean over batch
         let diff = stacked.clone() - batch.targets.clone();

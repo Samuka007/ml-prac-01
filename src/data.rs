@@ -8,11 +8,12 @@ use burn::{
     tensor::{Float, Shape, TensorData},
 };
 use rand::{Rng, rngs::ThreadRng};
+use serde::{Deserialize, Serialize};
 
 use crate::train::TrainingMode;
 
 /// Normalization statistics for input data
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct NormStats {
     pub mean: f32,
     pub std: f32,
@@ -34,6 +35,7 @@ impl NormStats {
     }
 
     /// Denormalize a value: x * std + mean
+    #[allow(unused)]
     pub fn denormalize(&self, x: f32) -> f32 {
         x * self.std + self.mean
     }
