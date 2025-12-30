@@ -3,7 +3,10 @@ use burn::{
     record::{CompactRecorder, Recorder as _},
 };
 
-use crate::{config::TrainingConfig, data::TrigDataGenerator};
+use crate::{
+    config::TrainingConfig,
+    data::{NormStats, TrigDataGenerator},
+};
 
 pub fn infer<B: Backend>(
     artifact_dir: &str,
@@ -11,8 +14,11 @@ pub fn infer<B: Backend>(
     steps: usize,
 ) -> (Vec<f32>, Vec<f32>) {
     // Load inference metadata (single source of truth)
-    let config = TrainingConfig::load(format!("{artifact_dir}/config.json"))
-        .expect("Training config should exist");
+    let config: TrainingConfig = serde_json::from_str(
+        &std::fs::read_to_string(format!("{artifact_dir}/config.json"))
+            .expect("Training config should exist"),
+    )
+    .expect("Error config");
 
     log::info!("=== Inference Configuration ===");
     log::info!("Model: hidden_size={}", &config.model.hidden_size);
@@ -40,15 +46,18 @@ pub fn infer<B: Backend>(
     let steps_per_period = 100;
     let generator = TrigDataGenerator::new(steps_per_period, Some(0.0));
 
-    let full_sequence: Vec<f32> = generator.take(4 * steps_per_period + steps).collect();
+    let mut full_sequence: Vec<f32> = generator.take(4 * steps_per_period + steps).collect();
+    let norm_stats = NormStats::from_data(&full_sequence);
+    norm_stats.normalize_slice(&mut full_sequence);
     let seq_len = full_sequence.len() - steps;
 
     let raw_labels = full_sequence[seq_len..].to_vec();
 
     let seq = Tensor::<B, 1, Float>::from_data(
-        TensorData::new(full_sequence, Shape::new([seq_len])),
+        TensorData::new(full_sequence[..seq_len].to_vec(), Shape::new([seq_len])),
         &device,
     );
+
     let seq = Tensor::stack(vec![seq], 0);
 
     let mut outputs: Vec<Tensor<B, 2>> = Vec::with_capacity(steps);

@@ -2,6 +2,7 @@ use burn::config::Config;
 use burn::grad_clipping::GradientClippingConfig;
 use burn::optim::AdamWConfig;
 use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     rnn::RnnConfig,
@@ -57,19 +58,16 @@ pub enum GradientClippingConfigProxy {
 }
 
 /// Training configuration loaded from JSON files
-#[derive(Config, Debug, JsonSchema)]
+#[derive(Serialize, Deserialize, Debug, JsonSchema)]
 pub struct TrainingConfig {
     pub model: RnnConfig,
     pub hyperparameters: HyperParameters,
     pub training: TrainingMode,
     #[schemars(with = "AdamWConfigProxy")]
-    #[schemars(default = "default_adamw")]
+    #[serde(default = "AdamWConfig::new")]
     pub optimizer: AdamWConfig,
+    #[serde(default)]
     pub early_stopping: Option<EarlyStoppingConfig>,
-}
-
-fn default_adamw() -> AdamWConfig {
-    AdamWConfig::new()
 }
 
 impl Default for TrainingConfig {

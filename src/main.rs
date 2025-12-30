@@ -1,7 +1,4 @@
-use burn::{
-    backend::{Autodiff, Cuda, cuda::CudaDevice},
-    config::Config,
-};
+use burn::backend::{Autodiff, Cuda, cuda::CudaDevice};
 use clap::{Parser, Subcommand};
 
 use crate::config::TrainingConfig;
@@ -16,10 +13,6 @@ mod train;
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 struct Args {
-    /// Path to configuration file (JSON format)
-    #[arg(short, long, default_value = "config.json")]
-    config: String,
-
     /// Path to output directory
     #[arg(short, long, default_value = "./bin/pretrain")]
     artifact_dir: String,
@@ -32,6 +25,9 @@ struct Args {
 enum Commands {
     /// Train the model
     Train {
+        /// Path to configuration file (JSON format)
+        #[arg(long, default_value = "config.json")]
+        config: String,
         /// Optional path to pretrained model checkpoint to continue training
         #[arg(long)]
         pretrained_model: Option<String>,
@@ -56,15 +52,15 @@ fn main() {
     let device = CudaDevice::default();
 
     match args.command {
-        Commands::Train { pretrained_model } => {
+        Commands::Train {
+            pretrained_model,
+            config,
+        } => {
             type MyAutodiffBackend = Autodiff<MyBackend>;
 
             // Load JSON config file using Burn's Config trait
-            let config = TrainingConfig::load(&args.config).unwrap_or_else(|e| {
-                log::warn!("Failed to load config from '{}': {}", args.config, e);
-                log::warn!("Using default configuration");
-                TrainingConfig::default()
-            });
+            let config: TrainingConfig =
+                serde_json::from_str(&std::fs::read_to_string(config).unwrap()).unwrap();
 
             if let Some(ref path) = pretrained_model {
                 log::info!("Continuing training from checkpoint: {}", path);

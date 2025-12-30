@@ -74,12 +74,6 @@ pub struct EarlyStoppingConfig {
     pub patience: usize,
 }
 
-fn create_artifact_dir(artifact_dir: &str) {
-    // Remove existing artifacts before to get an accurate learner summary
-    std::fs::remove_dir_all(artifact_dir).ok();
-    std::fs::create_dir_all(artifact_dir).ok();
-}
-
 fn prepare_data<B0: AutodiffBackend, B1: Backend>(
     training: TrainingMode,
     artifact_dir: &str,
@@ -129,11 +123,13 @@ pub fn train<B: AutodiffBackend>(
     device: B::Device,
     pretrained_model_path: Option<String>,
 ) {
-    create_artifact_dir(artifact_dir);
+    std::fs::create_dir_all(artifact_dir).expect("Should create");
 
-    config
-        .save(format!("{artifact_dir}/config.json"))
-        .expect("Should save config");
+    std::fs::write(
+        format!("{artifact_dir}/config.json"),
+        serde_json::to_string(&config).unwrap(),
+    )
+    .expect("Should save config");
 
     let TrainingConfig {
         model,
