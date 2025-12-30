@@ -57,11 +57,13 @@
           ];
 
           shellHook = ''
-            export LD_LIBRARY_PATH="/run/opengl-driver/lib:${pkgs.lib.makeLibraryPath [
-              pkgs.cudaPackages.cudatoolkit
-              pkgs.cudaPackages.cuda_nvrtc
-              pkgs.stdenv.cc.cc.lib # 很多时候也需要 libstdc++.so.6
-            ]}:$LD_LIBRARY_PATH"
+            export LD_LIBRARY_PATH="/run/opengl-driver/lib:${
+              pkgs.lib.makeLibraryPath [
+                pkgs.cudaPackages.cudatoolkit
+                pkgs.cudaPackages.cuda_nvrtc
+                pkgs.stdenv.cc.cc.lib # 很多时候也需要 libstdc++.so.6
+              ]
+            }:$LD_LIBRARY_PATH"
 
             # 可选：如果你在使用一些需要 CUDA_PATH 的工具
             export CUDA_PATH=${pkgs.cudaPackages.cudatoolkit}

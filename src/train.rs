@@ -58,10 +58,6 @@ pub struct HyperParameters {
     #[config(default = 1.0e-4)]
     pub learning_rate: f64,
 
-    /// Gradient clipping norm (currently unused, reserved for future Adam implementation)
-    #[config(default = 1.0)]
-    pub grad_clip_norm: f64,
-
     /// Number of future steps to predict for multi-step loss computation (default: 10)
     #[config(default = 10)]
     pub k_steps: usize,

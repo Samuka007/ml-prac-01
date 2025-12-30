@@ -10,6 +10,7 @@
   ],
   "properties": {
     "early_stopping": {
+      "default": null,
       "anyOf": [
         {
           "$ref": "#/definitions/EarlyStoppingConfig"
@@ -141,7 +142,6 @@
       "required": [
         "batch_size",
         "epochs",
-        "grad_clip_norm",
         "k_steps",
         "learning_rate",
         "num_workers",
@@ -159,11 +159,6 @@
           "type": "integer",
           "format": "uint",
           "minimum": 0.0
-        },
-        "grad_clip_norm": {
-          "description": "Gradient clipping norm (currently unused, reserved for future Adam implementation)",
-          "type": "number",
-          "format": "double"
         },
         "k_steps": {
           "description": "Number of future steps to predict for multi-step loss computation (default: 10)",
