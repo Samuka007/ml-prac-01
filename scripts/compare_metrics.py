@@ -2,57 +2,90 @@
 """
 Compare training metrics between baseline and experiment.
 Computes performance ratio and appends to investigation log.
+Uses the metrics_monitor module for robust metric extraction.
 """
 
 import json
 import argparse
 from pathlib import Path
 import sys
+import subprocess
 
 
 def load_metrics(artifact_dir):
-    """Load training metrics from Burn's output."""
+    """Load training metrics using the metrics monitoring agent."""
     artifact_path = Path(artifact_dir)
 
-    # Burn saves metrics in the artifact directory
-    # Look for epoch summary files
-    train_metrics_file = artifact_path / "train_metrics.json"
-    valid_metrics_file = artifact_path / "valid_metrics.json"
+    # First, try to load from the metrics.json file if it exists
+    metrics_file = artifact_path / "metrics.json"
 
-    # Alternative: check for different naming patterns
-    if not train_metrics_file.exists():
-        # Try to find any metrics file
-        metrics_files = list(artifact_path.glob("*metrics*.json"))
-        if not metrics_files:
-            print(f"Warning: No metrics files found in {artifact_dir}", file=sys.stderr)
-            # Return placeholder values
+    if metrics_file.exists():
+        try:
+            with open(metrics_file) as f:
+                data = json.load(f)
             return {
-                "train_loss": None,
-                "valid_loss": None,
-                "epochs_completed": 0
+                "train_loss": data.get("best_train_loss"),
+                "valid_loss": data.get("best_valid_loss"),
+                "epochs_completed": data.get("total_epochs", 0)
             }
+        except Exception as e:
+            print(f"Warning: Could not load metrics.json: {e}", file=sys.stderr)
 
-    try:
-        # Try to load Burn's output format
-        # This is a simplified version - actual format may vary
-        # We'll need to adapt to actual Burn output structure
+    # Fallback: Use metrics_monitor to parse training logs
+    log_dir = artifact_path.parent.parent / "logs"
+    log_files = []
 
-        # For now, return placeholder that indicates we need actual data
-        return {
-            "train_loss": None,
-            "valid_loss": None,
-            "epochs_completed": 0,
-            "note": "Metrics format needs to be determined from actual Burn output"
-        }
+    # Find matching log file
+    artifact_name = artifact_path.name
+    log_pattern = f"*{artifact_name.replace('bin/', '')}*train.log"
+    log_files = list(log_dir.glob(log_pattern))
 
-    except Exception as e:
-        print(f"Error loading metrics from {artifact_dir}: {e}", file=sys.stderr)
-        return {
-            "train_loss": None,
-            "valid_loss": None,
-            "epochs_completed": 0,
-            "error": str(e)
-        }
+    if not log_files:
+        # Try generic pattern
+        log_files = list(log_dir.glob("*train.log"))
+
+    if log_files:
+        # Use the most recent log file
+        log_file = max(log_files, key=lambda p: p.stat().st_mtime)
+
+        try:
+            # Use metrics_monitor to parse the log
+            monitor_script = Path(__file__).parent / "metrics_monitor.py"
+            temp_output = artifact_path / "temp_metrics.json"
+
+            result = subprocess.run(
+                [sys.executable, str(monitor_script), "parse",
+                 "--log", str(log_file),
+                 "--output", str(temp_output)],
+                capture_output=True,
+                text=True
+            )
+
+            if result.returncode == 0 and temp_output.exists():
+                with open(temp_output) as f:
+                    data = json.load(f)
+
+                # Clean up temp file
+                temp_output.unlink()
+
+                return {
+                    "train_loss": data.get("best_train_loss"),
+                    "valid_loss": data.get("best_valid_loss"),
+                    "epochs_completed": data.get("total_epochs", 0)
+                }
+            else:
+                print(f"Warning: metrics_monitor failed: {result.stderr}", file=sys.stderr)
+
+        except Exception as e:
+            print(f"Error using metrics_monitor: {e}", file=sys.stderr)
+
+    # Last resort: return empty metrics
+    print(f"Warning: No metrics found in {artifact_dir}", file=sys.stderr)
+    return {
+        "train_loss": None,
+        "valid_loss": None,
+        "epochs_completed": 0
+    }
 
 
 def compute_performance_ratio(baseline, experiment):

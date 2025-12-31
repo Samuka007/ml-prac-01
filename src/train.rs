@@ -27,13 +27,52 @@ use crate::{
 };
 
 /// Training mode for K-step loss computation
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TrainingMode {
     /// Use ground truth inputs at each timestep (faster convergence)
     TeacherForcing { loss_decay_gamma: f32 },
     /// Use model's own predictions as input (better multi-step accuracy)
     AutoRegressive { loss_decay_gamma: f32 },
+    /// Mix of ground truth and predictions (bridges TF/AR gap)
+    /// teacher_forcing_ratio: probability of using ground truth (0.0=pure AR, 1.0=pure TF)
+    ScheduledSampling {
+        loss_decay_gamma: f32,
+        teacher_forcing_ratio: f32,
+    },
+    /// Gradually increase k_steps and adjust teacher_forcing_ratio during training
+    CurriculumLearning {
+        loss_decay_gamma: f32,
+        stages: Vec<CurriculumStage>,
+    },
+}
+
+/// A stage in curriculum learning
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct CurriculumStage {
+    /// Starting epoch for this stage (inclusive)
+    pub start_epoch: usize,
+    /// k_steps for this stage
+    pub k_steps: usize,
+    /// Teacher forcing ratio for this stage
+    pub teacher_forcing_ratio: f32,
+}
+
+impl TrainingMode {
+    /// Get current curriculum stage parameters based on epoch
+    pub fn get_curriculum_params(&self, current_epoch: usize) -> Option<(usize, f32)> {
+        match self {
+            TrainingMode::CurriculumLearning { stages, .. } => {
+                // Find the stage for current epoch (latest stage that has started)
+                stages
+                    .iter()
+                    .filter(|s| s.start_epoch <= current_epoch)
+                    .max_by_key(|s| s.start_epoch)
+                    .map(|stage| (stage.k_steps, stage.teacher_forcing_ratio))
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Config, Debug, JsonSchema)]
@@ -78,10 +117,18 @@ fn prepare_data<B0: AutodiffBackend, B1: Backend>(
     Arc<dyn DataLoader<B0, TrigBatch<B0>>>,
     Arc<dyn DataLoader<B1, TrigBatch<B1>>>,
 ) {
-    let batcher = TrigBatcher { training };
+    let batcher = TrigBatcher { training: training.clone() };
+
+    // For curriculum learning, use the maximum k_steps across all stages
+    let k_steps = match &training {
+        TrainingMode::CurriculumLearning { stages, .. } => {
+            stages.iter().map(|s| s.k_steps).max().unwrap_or(params.k_steps)
+        }
+        _ => params.k_steps,
+    };
 
     // Create training dataset and get normalization stats
-    let train_dataset = TrigDataset::new(2000, 100, Some(0.0), 4, params.k_steps);
+    let train_dataset = TrigDataset::new(2000, 100, Some(0.0), 4, k_steps);
     let norm_stats = train_dataset.norm_stats.clone();
 
     // Save normalization stats for inference
@@ -104,7 +151,7 @@ fn prepare_data<B0: AutodiffBackend, B1: Backend>(
 
     // Use same normalization stats for validation dataset
     let valid_dataset =
-        TrigDataset::new_with_stats(100, 100, Some(0.0), 4, params.k_steps, norm_stats);
+        TrigDataset::new_with_stats(100, 100, Some(0.0), 4, k_steps, norm_stats);
     let dataloader_test = DataLoaderBuilder::new(batcher.clone())
         .batch_size(params.batch_size)
         .num_workers(params.num_workers)
@@ -193,6 +240,8 @@ pub fn train<B: AutodiffBackend>(
         .model
         .save_file(format!("{artifact_dir}/model"), &recorder)
         .expect("Trained model should be saved successfully");
+
+    log::info!("Training complete. Use scripts/metrics_monitor.py to extract metrics from training log.");
 }
 
 impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
@@ -208,7 +257,7 @@ impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B>
         let mut last_input = batch.seq.narrow(1, seq_length - 1, 1);
 
         // Use training params from batch
-        let (regressive, weights) = match batch.training {
+        let (mode_type, weights, tf_ratio) = match &batch.training {
             TrainingMode::AutoRegressive { loss_decay_gamma } => {
                 // Exponential decay weights: [γ^0, γ^1, γ^2, ..., γ^(K-1)]
                 let weights: Vec<f32> = (0..k_steps)
@@ -219,7 +268,7 @@ impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B>
                     .unsqueeze::<2>()  // [1, K]
                     / weight_sum; // normalize so weights sum to 1
 
-                (true, weights_tensor)
+                (0, weights_tensor, 0.0) // mode 0 = pure AR
             }
             TrainingMode::TeacherForcing { loss_decay_gamma } => {
                 let weights: Vec<f32> = (0..k_steps)
@@ -230,16 +279,43 @@ impl<B: AutodiffBackend> TrainStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B>
                     .unsqueeze::<2>()  // [1, K]
                     / weight_sum; // normalize so weights sum to 1
 
-                (false, weights_tensor)
+                (1, weights_tensor, 1.0) // mode 1 = pure TF
+            }
+            TrainingMode::ScheduledSampling {
+                loss_decay_gamma,
+                teacher_forcing_ratio,
+            } => {
+                let weights: Vec<f32> = (0..k_steps)
+                    .map(|t| loss_decay_gamma.powi(t as i32))
+                    .collect();
+                let weight_sum: f32 = weights.iter().sum();
+                let weights_tensor = Tensor::<B, 1>::from_floats(weights.as_slice(), &device)
+                    .unsqueeze::<2>()  // [1, K]
+                    / weight_sum; // normalize so weights sum to 1
+
+                (2, weights_tensor, *teacher_forcing_ratio) // mode 2 = scheduled sampling
+            }
+            TrainingMode::CurriculumLearning { .. } => {
+                panic!("Curriculum learning should be handled at training orchestration level, not in individual batches");
             }
         };
 
         for t in 0..k_steps {
             (last_input, hidden) = self.forward_step(last_input, hidden);
             outputs.push(last_input.clone());
-            if !regressive {
+
+            // Decide whether to use ground truth or prediction for next step
+            if mode_type == 1 {
+                // Pure teacher forcing: always use ground truth
                 last_input = batch.targets.clone().narrow(1, t, 1);
+            } else if mode_type == 2 {
+                // Scheduled sampling: randomly choose based on tf_ratio
+                let use_ground_truth = rand::random::<f32>() < tf_ratio;
+                if use_ground_truth {
+                    last_input = batch.targets.clone().narrow(1, t, 1);
+                }
             }
+            // mode_type == 0 (AR): do nothing, keep model prediction
         }
 
         let stacked = Tensor::cat(outputs, 1);
@@ -267,7 +343,7 @@ impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
         let mut last_input = batch.seq.narrow(1, seq_length - 1, 1);
 
         // Use training params from batch
-        let (regressive, weights) = match batch.training {
+        let (mode_type, weights) = match &batch.training {
             TrainingMode::AutoRegressive { loss_decay_gamma } => {
                 // Exponential decay weights: [γ^0, γ^1, γ^2, ..., γ^(K-1)]
                 let weights: Vec<f32> = (0..k_steps)
@@ -278,7 +354,7 @@ impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
                     .unsqueeze::<2>()  // [1, K]
                     / weight_sum; // normalize so weights sum to 1
 
-                (true, weights_tensor)
+                (0, weights_tensor) // mode 0 = AR
             }
             TrainingMode::TeacherForcing { loss_decay_gamma } => {
                 let weights: Vec<f32> = (0..k_steps)
@@ -289,14 +365,32 @@ impl<B: Backend> ValidStep<TrigBatch<B>, RegressionOutput<B>> for Rnn<B> {
                     .unsqueeze::<2>()  // [1, K]
                     / weight_sum; // normalize so weights sum to 1
 
-                (false, weights_tensor)
+                (1, weights_tensor) // mode 1 = TF
+            }
+            TrainingMode::ScheduledSampling {
+                loss_decay_gamma, ..
+            } => {
+                // During validation, scheduled sampling behaves like pure AR
+                let weights: Vec<f32> = (0..k_steps)
+                    .map(|t| loss_decay_gamma.powi(t as i32))
+                    .collect();
+                let weight_sum: f32 = weights.iter().sum();
+                let weights_tensor = Tensor::<B, 1>::from_floats(weights.as_slice(), &device)
+                    .unsqueeze::<2>()  // [1, K]
+                    / weight_sum; // normalize so weights sum to 1
+
+                (0, weights_tensor) // mode 0 = AR for validation
+            }
+            TrainingMode::CurriculumLearning { .. } => {
+                panic!("Curriculum learning should be handled at training orchestration level, not in individual batches");
             }
         };
 
         for t in 0..k_steps {
             (last_input, hidden) = self.forward_step(last_input, hidden);
             outputs.push(last_input.clone());
-            if !regressive {
+            // Only use ground truth for next step if mode_type == 1 (pure TF)
+            if mode_type == 1 {
                 last_input = batch.targets.clone().narrow(1, t, 1);
             }
         }

@@ -1,0 +1,47 @@
+{
+  "model": {
+    "hidden_size": 1024
+  },
+  "hyperparameters": {
+    "epochs": 30,
+    "batch_size": 64,
+    "num_workers": 4,
+    "seed": 42,
+    "learning_rate": 0.001,
+    "grad_clip_norm": 1.0,
+    "k_steps": 30
+  },
+  "training": {
+    "curriculum_learning": {
+      "loss_decay_gamma": 1.0,
+      "stages": [
+        {
+          "start_epoch": 1,
+          "k_steps": 10,
+          "teacher_forcing_ratio": 0.8
+        },
+        {
+          "start_epoch": 11,
+          "k_steps": 20,
+          "teacher_forcing_ratio": 0.85
+        },
+        {
+          "start_epoch": 21,
+          "k_steps": 30,
+          "teacher_forcing_ratio": 0.9
+        }
+      ]
+    }
+  },
+  "optimizer": {
+    "grad_clipping": null,
+    "beta_1": 0.9,
+    "beta_2": 0.999,
+    "epsilon": 0.00001,
+    "weight_decay": 0.0001,
+    "cautious_weight_decay": false
+  },
+  "early_stopping": {
+    "patience": 5
+  }
+}

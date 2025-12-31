@@ -236,7 +236,7 @@ impl<B: Backend> Batcher<B, TrigItem, TrigBatch<B>> for TrigBatcher {
         TrigBatch {
             seq,
             targets,
-            training: self.training,
+            training: self.training.clone(),
         }
     }
 }

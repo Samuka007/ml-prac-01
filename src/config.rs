@@ -58,7 +58,7 @@ pub enum GradientClippingConfigProxy {
 }
 
 /// Training configuration loaded from JSON files
-#[derive(Serialize, Deserialize, Debug, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, Debug, JsonSchema)]
 pub struct TrainingConfig {
     pub model: RnnConfig,
     pub hyperparameters: HyperParameters,

@@ -75,7 +75,36 @@ pub fn infer<B: Backend>(
         .map(|t| t.into_data().to_vec().unwrap()[0])
         .collect();
 
+    // Denormalize for display
+    let denorm_preds: Vec<f32> = normalized_preds
+        .iter()
+        .map(|&x| norm_stats.denormalize(x))
+        .collect();
+
+    let denorm_labels: Vec<f32> = raw_labels
+        .iter()
+        .map(|&x| norm_stats.denormalize(x))
+        .collect();
+
     log::info!("Inference complete");
+    log::info!("=== Prediction Sample (first 10 steps) ===");
+    for i in 0..std::cmp::min(10, steps) {
+        log::info!(
+            "Step {:3}: Predicted={:8.4}, Actual={:8.4}, Error={:8.4}",
+            i + 1,
+            denorm_preds[i],
+            denorm_labels[i],
+            (denorm_preds[i] - denorm_labels[i]).abs()
+        );
+    }
+
+    // Calculate MSE
+    let mse: f32 = denorm_preds.iter()
+        .zip(denorm_labels.iter())
+        .map(|(p, a)| (p - a).powi(2))
+        .sum::<f32>() / steps as f32;
+    log::info!("Mean Squared Error: {:.6}", mse);
+    log::info!("Root Mean Squared Error: {:.6}", mse.sqrt());
 
     (normalized_preds, raw_labels)
 }

@@ -1,11 +1,9 @@
 {
-  "enabled": false,
+  "enabled": true,
   "mode": "autonomous",
   "max_cycles": 20,
   "current_phase": "quick_wins",
-  "cycles_completed": 0,
-  "start_time": null,
-  "best_ratio": 999.0,
-  "best_cycle": null,
-  "note": "Investigation is currently DISABLED. To enable: ./scripts/agent_control.sh enable"
+  "cycles_completed": 2,
+  "start_time": "2025-12-31T02:18:45Z",
+  "best_ratio": 999.0
 }

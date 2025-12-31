@@ -100,7 +100,22 @@ else
 fi
 echo "" | tee -a "$LOG_FILE"
 
-echo "Step 4: Comparing with baseline..." | tee -a "$LOG_FILE"
+echo "Step 4: Parsing metrics from training log..." | tee -a "$LOG_FILE"
+
+# Parse metrics using the monitoring agent
+METRICS_JSON="$ARTIFACT_DIR/metrics.json"
+if python3 ./scripts/metrics_monitor.py parse \
+    --log "$LOG_FILE" \
+    --output "$METRICS_JSON" \
+    2>&1 | tee -a "$LOG_FILE"; then
+
+    echo "Metrics parsed successfully" | tee -a "$LOG_FILE"
+else
+    echo "WARNING: Metrics parsing failed" | tee -a "$LOG_FILE"
+fi
+echo "" | tee -a "$LOG_FILE"
+
+echo "Step 5: Comparing with baseline..." | tee -a "$LOG_FILE"
 
 # Determine baseline directory
 BASELINE_DIR="bin/pretrain"
@@ -125,6 +140,19 @@ EOF
     fi
 fi
 
+# Parse baseline metrics if not already done
+BASELINE_METRICS="$BASELINE_DIR/metrics.json"
+if [ ! -f "$BASELINE_METRICS" ]; then
+    echo "Parsing baseline metrics..." | tee -a "$LOG_FILE"
+    BASELINE_LOG=$(ls -t logs/*pretrain*train.log 2>/dev/null | head -1 || echo "")
+    if [ -n "$BASELINE_LOG" ] && [ -f "$BASELINE_LOG" ]; then
+        python3 ./scripts/metrics_monitor.py parse \
+            --log "$BASELINE_LOG" \
+            --output "$BASELINE_METRICS" \
+            2>&1 | tee -a "$LOG_FILE" || true
+    fi
+fi
+
 # Run comparison script
 if ./scripts/compare_metrics.py \
     --baseline "$BASELINE_DIR" \
@@ -139,7 +167,7 @@ else
 fi
 echo "" | tee -a "$LOG_FILE"
 
-echo "Step 5: Phase shift analysis..." | tee -a "$LOG_FILE"
+echo "Step 6: Phase shift analysis..." | tee -a "$LOG_FILE"
 
 # Check if prediction/target files exist (implementation dependent)
 PRED_FILE="$ARTIFACT_DIR/predictions.npy"
@@ -165,7 +193,7 @@ else
 fi
 echo "" | tee -a "$LOG_FILE"
 
-echo "Step 6: Updating summary..." | tee -a "$LOG_FILE"
+echo "Step 7: Updating summary..." | tee -a "$LOG_FILE"
 
 # Update summary.json
 SUMMARY_FILE="$RESULTS_DIR/summary.json"

@@ -5,6 +5,7 @@ use crate::config::TrainingConfig;
 
 mod cli_viz;
 mod config;
+mod curriculum;
 mod data;
 mod infer;
 mod rnn;
@@ -66,12 +67,34 @@ fn main() {
                 log::info!("Continuing training from checkpoint: {}", path);
             }
 
-            crate::train::train::<MyAutodiffBackend>(
-                &args.artifact_dir,
-                config,
-                device.clone(),
-                pretrained_model,
-            );
+            // Check if curriculum learning
+            let is_curriculum = matches!(config.training, crate::train::TrainingMode::CurriculumLearning { .. });
+
+            if is_curriculum {
+                if pretrained_model.is_some() {
+                    log::warn!("Pretrained model ignored for curriculum learning");
+                }
+
+                let stages = if let crate::train::TrainingMode::CurriculumLearning { stages, .. } = &config.training {
+                    stages.clone()
+                } else {
+                    unreachable!()
+                };
+
+                crate::curriculum::train_curriculum::<MyAutodiffBackend>(
+                    &args.artifact_dir,
+                    config,
+                    stages,
+                    device.clone(),
+                );
+            } else {
+                crate::train::train::<MyAutodiffBackend>(
+                    &args.artifact_dir,
+                    config,
+                    device.clone(),
+                    pretrained_model,
+                );
+            }
         }
         Commands::Infer { steps, viz } => {
             log::info!("Running inference with {} steps", steps);
