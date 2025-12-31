@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # Safety checks for autonomous investigation
 # Ensures sufficient resources and prevents runaway processes

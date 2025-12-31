@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # Autonomous investigation agent - Main orchestrator
 # Reads AGENT.md protocol, determines next experiment, runs training cycle
@@ -74,7 +74,7 @@ if [ "$CYCLE" -gt "$MAX_CYCLES" ]; then
 fi
 
 # Check if goal already achieved
-if (( $(echo "$BEST_RATIO <= 1.10" | bc -l) )); then
+if awk "BEGIN {exit !($BEST_RATIO <= 1.10)}"; then
     info "Goal already achieved (ratio $BEST_RATIO ≤ 1.10)!"
     ./scripts/agent_control.sh disable
     exit 0
@@ -269,7 +269,7 @@ if [ -f "$COMPARISON_FILE" ]; then
     info "Cycle $CYCLE results: ratio = $RATIO"
 
     # Update best ratio if improved
-    if (( $(echo "$RATIO < $BEST_RATIO" | bc -l) )); then
+    if awk "BEGIN {exit !($RATIO < $BEST_RATIO)}"; then
         info "New best ratio: $RATIO (previous: $BEST_RATIO)"
 
         # Save as best config
@@ -285,7 +285,7 @@ if [ -f "$COMPARISON_FILE" ]; then
     fi
 
     # Check if goal achieved
-    if (( $(echo "$RATIO <= 1.10" | bc -l) )); then
+    if awk "BEGIN {exit !($RATIO <= 1.10)}"; then
         echo ""
         section "🎉 SUCCESS! Goal Achieved 🎉"
         info "Performance ratio: $RATIO ≤ 1.10"

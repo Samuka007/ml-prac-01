@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # Control interface for autonomous investigation
 # Commands: enable, disable, status, resume

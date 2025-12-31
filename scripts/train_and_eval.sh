@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 # Training and evaluation pipeline for one investigation cycle
 # Usage: ./train_and_eval.sh CYCLE_NUMBER
@@ -60,9 +60,9 @@ echo "Step 2: Training model..." | tee -a "$LOG_FILE"
 TRAIN_START=$(date +%s)
 
 # Run training with timeout (30 minutes)
-if timeout 30m ./target/release/ml-prac-01 train \
-    --config "$CONFIG" \
+if timeout 30m ./target/release/ml-prac-01 \
     --artifact-dir "$ARTIFACT_DIR" \
+    train --config "$CONFIG" \
     2>&1 | tee -a "$LOG_FILE"; then
 
     TRAIN_END=$(date +%s)
@@ -83,9 +83,9 @@ echo "Step 3: Running inference..." | tee -a "$LOG_FILE"
 INFER_LOG="$LOGS_DIR/cycle_${CYCLE_PADDED}_infer.log"
 
 # Run inference with timeout (5 minutes)
-if timeout 5m ./target/release/ml-prac-01 infer \
+if timeout 5m ./target/release/ml-prac-01 \
     --artifact-dir "$ARTIFACT_DIR" \
-    --steps 100 \
+    infer --steps 100 \
     2>&1 | tee "$INFER_LOG"; then
 
     echo "Inference complete" | tee -a "$LOG_FILE"
