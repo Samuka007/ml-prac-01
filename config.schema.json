@@ -186,7 +186,7 @@
       }
     },
     "RnnConfig": {
-      "description": "RNN model architecture configuration.\n\nThis struct defines the architecture of the vanilla RNN model used for time series prediction.\n\n# Model Structure\n\nThe RNN consists of three weight matrices: - `w_xh`: Input to hidden (input_size × hidden_size) - `w_hh`: Hidden to hidden (hidden_size × hidden_size) - `w_hy`: Hidden to output (hidden_size × output_size)\n\nThe forward pass computes: h_t = tanh(w_xh * x_t + w_hh * h_{t-1})\n\n# Hidden Size Selection\n\n- 1024: Default, good for complex patterns - 512: Faster training, sufficient for simple sine waves - 256: Very fast, may underfit on complex tasks\n\nLarger hidden sizes increase model capacity but also training time and memory usage.",
+      "description": "RNN model architecture configuration.\n\nThis struct defines the architecture of the vanilla RNN model used for time series prediction.\n\n# Model Structure\n\nThe RNN consists of three weight matrices: - `w_xh`: Input to hidden (input_size × hidden_size) - `w_hh`: Hidden to hidden (hidden_size × hidden_size) - `w_hy`: Hidden to output (hidden_size × output_size)\n\nThe forward pass computes: h_t = tanh(w_xh * x_t + w_hh * h_{t-1})\n\n# Hidden Size Selection\n\n- 1024: Default, good for complex patterns - 512: Faster training, sufficient for simple sine waves - 256: Very fast, may underfit on complex tasks\n\nLarger hidden sizes increase model capacity but also training time and memory usage.\n\nThe RNN now uses Tanh activation by default, which is bounded [-1,1] and better suited for periodic signals.",
       "type": "object",
       "required": [
         "hidden_size"
